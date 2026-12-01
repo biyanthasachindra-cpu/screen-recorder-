@@ -1,0 +1,40 @@
+.text {
+	width: 100%;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	border-radius: .18em;
+	line-height: 1.12;
+	letter-spacing: -.025em;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	text-wrap: balance;
+	text-shadow: 0 2px 10px rgba(0,0,0,.28);
+	transform-origin: center;
+	pointer-events: none;
+}
+.text[data-animation="fade"] { animation: annotation-fade 320ms ease-out both; }
+.text[data-animation="rise"] { animation: annotation-rise 420ms cubic-bezier(.16,1,.3,1) both; }
+.text[data-animation="pop"] { animation: annotation-pop 440ms cubic-bezier(.2,1.6,.4,1) both; }
+.text[data-animation="slide-left"] { animation: annotation-slide 420ms cubic-bezier(.16,1,.3,1) both; }
+.text[data-animation="typewriter"] { animation: annotation-typewriter 900ms steps(18,end) both; }
+.text[data-animation="pulse"] { animation: annotation-pulse 1.8s ease-in-out infinite; }
+.image { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; filter: drop-shadow(0 6px 14px rgba(0,0,0,.22)); }
+.arrow { width: 100%; height: 100%; overflow: visible; pointer-events: none; filter: drop-shadow(0 3px 4px rgba(0,0,0,.25)); }
+.blur { width: 100%; height: 100%; overflow: hidden; background: rgba(120,130,150,.16); pointer-events: none; }
+.blur[data-kind="mosaic"] {
+	background-image: linear-gradient(45deg, rgba(255,255,255,.18) 25%, transparent 25%, transparent 75%, rgba(255,255,255,.18) 75%), linear-gradient(45deg, rgba(0,0,0,.12) 25%, transparent 25%, transparent 75%, rgba(0,0,0,.12) 75%);
+	background-size: 16px 16px;
+	background-position: 0 0, 8px 8px;
+}
+@keyframes annotation-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes annotation-rise { from { opacity: 0; transform: translateY(45%); } to { opacity: 1; transform: translateY(0); } }
+@keyframes annotation-pop { from { opacity: 0; transform: scale(.35); } to { opacity: 1; transform: scale(1); } }
+@keyframes annotation-slide { from { opacity: 0; transform: translateX(55%); } to { opacity: 1; transform: translateX(0); } }
+@keyframes annotation-typewriter { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes annotation-pulse { 50% { transform: scale(1.045); filter: brightness(1.12); } }
+@media (prefers-reduced-motion: reduce) {
+	.text[data-animation] { animation: none; }
+}

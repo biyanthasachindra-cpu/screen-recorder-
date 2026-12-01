@@ -1,0 +1,103 @@
+.dock,
+.errorCard {
+	position: fixed;
+	z-index: 10000;
+	left: 50%;
+	bottom: 24px;
+	translate: -50% 0;
+	width: min(860px, calc(100vw - 32px));
+	color: #f8fafc;
+	border: 1px solid rgba(255, 255, 255, 0.24);
+	background:
+		radial-gradient(circle at 12% -30%, rgba(76, 240, 218, 0.28), transparent 42%),
+		radial-gradient(circle at 92% 0%, rgba(181, 101, 255, 0.34), transparent 44%),
+		rgba(10, 13, 30, 0.9);
+	box-shadow: 0 22px 70px rgba(3, 7, 25, 0.48), inset 0 1px rgba(255, 255, 255, 0.16);
+	backdrop-filter: blur(24px) saturate(1.4);
+	border-radius: 22px;
+	padding: 12px 14px;
+	box-sizing: border-box;
+}
+.statusRow {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+}
+.recordDot {
+	width: 12px;
+	height: 12px;
+	flex: 0 0 auto;
+	border-radius: 50%;
+	background: linear-gradient(145deg, #ffb4c7, #ff356c 55%, #b00043);
+	box-shadow: 0 0 0 5px rgba(255, 53, 108, 0.14), 0 0 20px #ff356c;
+	animation: record-pulse 1.8s ease-in-out infinite;
+}
+.recordDot[data-paused="true"] { animation: none; background: #fbbf24; box-shadow: 0 0 0 5px rgba(251,191,36,.14); }
+.time { font: 700 14px/1 ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.captionBadge {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 11px;
+	color: #a7f3d0;
+	background: rgba(16, 185, 129, 0.12);
+	border: 1px solid rgba(110, 231, 183, 0.2);
+	border-radius: 999px;
+	padding: 5px 8px;
+}
+.captionBadge svg { width: 13px; height: 13px; }
+.actions { margin-left: auto; display: flex; gap: 7px; }
+.actions button,
+.errorCard button {
+	appearance: none;
+	border: 1px solid rgba(255,255,255,.16);
+	background: linear-gradient(180deg, rgba(255,255,255,.13), rgba(255,255,255,.055));
+	color: inherit;
+	border-radius: 12px;
+	padding: 9px 12px;
+	font: 650 12px/1 inherit;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	cursor: pointer;
+	box-shadow: inset 0 1px rgba(255,255,255,.13), 0 5px 15px rgba(0,0,0,.14);
+}
+.actions button svg { width: 14px; height: 14px; }
+.actions button.stop {
+	border-color: rgba(255,143,180,.55);
+	background: linear-gradient(145deg, #ff6b9d, #e93575 52%, #ab1c64);
+	box-shadow: inset 0 1px rgba(255,255,255,.4), 0 8px 24px rgba(233,53,117,.26);
+}
+.actions button:disabled { opacity: .45; cursor: not-allowed; }
+.liveCaption {
+	margin-top: 11px;
+	padding: 11px 14px;
+	border-radius: 13px;
+	text-align: center;
+	font-size: 17px;
+	font-weight: 700;
+	line-height: 1.35;
+	background: rgba(0,0,0,.32);
+	text-shadow: 0 2px 8px #000;
+}
+.liveCaption[data-interim="true"] { color: #c4b5fd; }
+.warning { margin: 9px 2px 0; color: #fde68a; font-size: 11px; line-height: 1.4; }
+.errorCard { display: flex; align-items: flex-start; gap: 12px; max-width: 620px; }
+.errorCard > svg { color: #fb7185; flex: 0 0 auto; }
+.errorCard strong { font-size: 14px; }
+.errorCard p { margin: 5px 0 0; color: #dbe4ff; font-size: 12px; line-height: 1.45; }
+.errorCard button { margin-left: auto; padding: 7px; }
+.errorCard button svg { width: 15px; height: 15px; }
+@keyframes record-pulse { 50% { scale: .8; box-shadow: 0 0 0 9px rgba(255,53,108,0), 0 0 25px #ff356c; } }
+@media (max-width: 720px) {
+	.statusRow { flex-wrap: wrap; }
+	.actions { width: 100%; margin-left: 0; }
+	.actions button { flex: 1; }
+	.captionBadge { margin-left: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+	.recordDot { animation: none; }
+	.dock, .errorCard { backdrop-filter: none; }
+}

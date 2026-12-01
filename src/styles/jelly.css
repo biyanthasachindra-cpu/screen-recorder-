@@ -1,0 +1,99 @@
+/* FrameCast's tactile material: small physical responses, unchanged hit targets. */
+.framecast-jelly-cursor {
+	position: fixed;
+	z-index: 2147483646;
+	left: 0;
+	top: 0;
+	width: 30px;
+	height: 30px;
+	border-radius: 44% 56% 58% 42% / 52% 43% 57% 48%;
+	opacity: 0;
+	pointer-events: none;
+	border: 1.5px solid rgba(255,255,255,.85);
+	background:
+		radial-gradient(circle at 28% 20%, rgba(255,255,255,.9) 0 5%, transparent 7%),
+		conic-gradient(from 210deg, rgba(86,240,218,.2), rgba(109,120,255,.32), rgba(255,100,189,.32), rgba(255,211,92,.22), rgba(86,240,218,.2));
+	box-shadow: inset 0 1px 3px rgba(255,255,255,.65), inset 0 -4px 8px rgba(73,48,190,.14), 0 4px 16px rgba(80,73,220,.2);
+	backdrop-filter: blur(1.5px) saturate(1.35);
+	transition: opacity 150ms ease, border-radius 380ms cubic-bezier(.2,1.5,.4,1);
+	will-change: transform;
+}
+.framecast-jelly-cursor > span {
+	position: absolute;
+	inset: 6px;
+	border-radius: inherit;
+	border: 1px solid rgba(255,255,255,.35);
+}
+.framecast-jelly-cursor[data-material="jelly"] {
+	border-radius: 58% 42% 45% 55% / 42% 56% 44% 58%;
+	border-color: rgba(134,255,230,.95);
+}
+button:not(:disabled),
+a[href],
+[role="button"],
+[role="tab"],
+[data-jelly] {
+	--jelly-x: 50%;
+	--jelly-y: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+	button:not(:disabled),
+	a[href],
+	[role="button"],
+	[role="tab"],
+	[data-jelly] {
+		transition-property: scale, translate, filter, box-shadow;
+		transition-duration: 260ms, 260ms, 220ms, 260ms;
+		transition-timing-function: cubic-bezier(.2,1.35,.35,1);
+	}
+	.jelly-hover {
+		scale: 1.025 1.045;
+		translate: 0 -1px;
+		filter: saturate(1.16) drop-shadow(0 5px 9px rgba(80,73,220,.16));
+	}
+	.jelly-hover > svg,
+	[data-jelly].jelly-hover > svg {
+		scale: 1.08 .96;
+		rotate: -2deg;
+		filter: drop-shadow(1px 2px 0 rgba(89,59,190,.16));
+		transition: scale 300ms cubic-bezier(.2,1.6,.4,1), rotate 300ms ease, filter 200ms ease;
+	}
+	.jelly-pressed {
+		scale: .96 .9 !important;
+		translate: 0 1px !important;
+		transition-duration: 70ms !important;
+	}
+	[aria-pressed="true"]:not(.jelly-pressed),
+	[aria-selected="true"]:not(.jelly-pressed),
+	[data-state="checked"]:not(.jelly-pressed) {
+		filter: saturate(1.15) drop-shadow(0 3px 8px rgba(74,209,190,.15));
+	}
+	[aria-label="FrameCast Studio"] img {
+		transform-origin: 50% 65%;
+		filter: drop-shadow(0 4px 5px rgba(91,68,190,.22)) saturate(1.12);
+		transition: transform 480ms cubic-bezier(.15,1.6,.3,1), filter 240ms ease;
+	}
+	[aria-label="FrameCast Studio"]:hover img,
+	[aria-label="FrameCast Studio"]:focus-visible img,
+	[aria-label="FrameCast Studio"][aria-expanded="true"] img {
+		transform: perspective(90px) rotateX(-9deg) rotateY(9deg) scale(1.13, .96);
+		filter: drop-shadow(3px 7px 5px rgba(91,68,190,.28)) saturate(1.35) brightness(1.08);
+	}
+}
+button:focus-visible,
+a[href]:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible,
+[data-jelly]:focus-visible {
+	outline: 2px solid #69e4d0;
+	outline-offset: 3px;
+}
+@keyframes framecast-caption-in {
+	from { opacity: 0; translate: 0 8px; scale: .96; }
+	to { opacity: 1; translate: 0 0; scale: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+	.framecast-jelly-cursor { display: none; }
+	.jelly-hover, .jelly-pressed { scale: none; translate: none; }
+	[data-caption-id] { animation: none !important; }
+}
