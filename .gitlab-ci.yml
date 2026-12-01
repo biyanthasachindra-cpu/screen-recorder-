@@ -1,0 +1,35 @@
+# GitLab equivalent of the distributor-neutral GitHub CI. No publishing credentials are used.
+default:
+  image: node:22.22.1-bookworm
+  cache:
+    key:
+      files: [package-lock.json]
+    paths: [.npm/]
+
+before_script:
+  - npm ci --no-audit --no-fund --cache .npm
+
+stages: [verify, test]
+
+verify:
+  stage: verify
+  script:
+    - npm run i18n:check
+    - npm run lint
+    - npm run docs:check
+    - NODE_OPTIONS=--max-old-space-size=4096 npx tsc --noEmit
+    - NODE_OPTIONS=--max-old-space-size=4096 npx tsc -p tsconfig.test.json --noEmit
+    - NODE_OPTIONS=--max-old-space-size=4096 npm run build-vite
+
+unit-and-integration-tests:
+  stage: test
+  script:
+    - npm test
+
+real-ffmpeg-test:
+  stage: test
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq ffmpeg
+    - npm ci --no-audit --no-fund --cache .npm
+  script:
+    - FRAMECAST_FFMPEG_TEST_PATH=/usr/bin/ffmpeg npx vitest --run electron/media/voicePolish.test.ts electron/media/voicePolish.integration.test.ts

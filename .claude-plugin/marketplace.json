@@ -1,0 +1,12 @@
+{
+	"name": "framecast-studio",
+	"owner": { "name": "FrameCast Studio contributors" },
+	"description": "Local-first demo recording and editing through FrameCast Studio's MCP tools.",
+	"plugins": [
+		{
+			"name": "framecast-studio",
+			"source": "./plugin",
+			"description": "Plan, record, edit, inspect, and export a demo with the local FrameCast Studio app."
+		}
+	]
+}

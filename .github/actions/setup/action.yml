@@ -1,0 +1,11 @@
+name: Setup FrameCast Studio
+description: Install the declared Node.js version, restore npm cache, and install dependencies
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version-file: .nvmrc
+        cache: npm
+    - run: npm ci --no-audit --no-fund
+      shell: bash

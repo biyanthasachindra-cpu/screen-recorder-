@@ -1,0 +1,59 @@
+name: FrameCast Studio CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# No release, publishing, analytics, Discord, store, or upstream-repository jobs live here.
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Lint, types, docs and web build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run i18n:check
+      - run: npm run lint
+      - run: npm run docs:check
+      - name: Typecheck application and tests
+        run: |
+          npx tsc --noEmit
+          npx tsc -p tsconfig.test.json --noEmit
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+      - run: npm run build-vite
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Install FFmpeg for the real media integration test
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - run: npm test
+        env:
+          FRAMECAST_FFMPEG_TEST_PATH: ${{ matrix.os == 'ubuntu-latest' && '/usr/bin/ffmpeg' || '' }}

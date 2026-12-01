@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a reproducible FrameCast Studio problem
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open FrameCast Studio
+        2. Choose a source
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: FrameCast commit or version
+      placeholder: 0.1.0 / git commit SHA
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS, architecture, GPU, and install type
+      placeholder: Windows 11 x64, NVIDIA ..., source build
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or screenshots
+      description: Remove API keys, private paths, recordings, transcripts, and other sensitive content.
+      render: text
+  - type: checkboxes
+    id: native-check
+    attributes:
+      label: Native change check
+      options:
+        - label: This is not only a browser-preview issue, or I have explained why native testing is unavailable.
+          required: false
