@@ -91,11 +91,14 @@ export interface ExportSettings {
   secondaryLayer: boolean;
   audioBitrate: number;
   includeSfx: boolean;
+  music: 'none' | 'colombo-nights' | 'tropical-drift' | 'rising-waves';
+  musicGain: number;
 }
 
 export interface AppSettings {
   fontFamily: 'abhaya' | 'noto-sinhala' | 'system';
   captionFontScale: number;
+  captionTiming: 'word' | 'line';
   blurBackground: boolean;
   webcam: boolean;
   hfToken: string;

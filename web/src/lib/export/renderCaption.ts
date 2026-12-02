@@ -10,6 +10,7 @@ export interface CaptionDrawOptions {
   fontScale: number;
   fontFamily: string;
   layer: 'primary' | 'secondary';
+  timing?: 'word' | 'line';
 }
 
 const MAX_LINE_CHARS = 34;
@@ -133,8 +134,10 @@ export function drawCaptionSegment(
       const wWidth = ctx.measureText(wText).width;
       const wordStart = w.start;
       const wordEnd = w.end;
-      const wordActive = t >= wordStart - 0.04 && t <= wordEnd + 0.12;
-      const wordVisible = t >= wordStart - 0.08;
+      const timingMode = opts.timing ?? 'word';
+      const wordActive =
+        timingMode === 'line' ? true : t >= wordStart - 0.04 && t <= wordEnd + 0.12;
+      const wordVisible = timingMode === 'line' ? true : t >= wordStart - 0.08;
 
       // Typing budget per word
       if (style.animation === 'typing') {

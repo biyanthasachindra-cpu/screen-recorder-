@@ -6,11 +6,13 @@
 
 import type { ExportSettings, Project } from '../../types';
 import { buildSrtFromSegments } from '../captions/srt';
+import { convertSrtToFmAbhaya } from '../captions/fmAbhaya';
 import { sampleZooms } from '../fx/autoZoom';
 import { clipAtTime, clipDuration, sourceTimeForTimeline } from '../timeline/project';
 import { getPersonMask, upscaleMask } from '../recorder/segmenter';
 import { drawCaptionSegment } from './renderCaption';
 import { playSfx, getSharedAudioContext, type SfxName } from '../audio/sfx';
+import { renderMusicTrack } from '../audio/music';
 
 export interface ExportProgress {
   phase: 'preparing' | 'rendering' | 'finalizing';
@@ -58,6 +60,15 @@ export function downloadTextFile(filename: string, text: string, mime = 'text/pl
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+export function exportFmAbhayaSrt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary') {
+  const segs = project.captions.filter((s) => (layer === 'both' ? true : s.layer === layer));
+  downloadTextFile(
+    `${project.name.replace(/\s+/g, '-').toLowerCase() || 'captions'}.fm-abhaya.srt`,
+    convertSrtToFmAbhaya(buildSrtFromSegments(segs)),
+    'application/x-subrip',
+  );
+}
+
 export function exportSrt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary') {
   const segs = project.captions.filter((s) => (layer === 'both' ? true : s.layer === layer));
   downloadTextFile(
@@ -73,9 +84,10 @@ export async function exportVideo(
   callbacks: {
     onProgress?: (p: ExportProgress) => void;
     signal?: { cancelled: boolean };
+    captionTiming?: 'word' | 'line';
   } = {},
 ): Promise<ExportResult> {
-  const { onProgress, signal } = callbacks;
+  const { onProgress, signal, captionTiming: captionTimingRef = 'word' } = callbacks;
   if (!project.sourceUrl) throw new Error('No media loaded — record or import a video first.');
   if (!project.clips.length) throw new Error('Timeline is empty.');
 
@@ -155,6 +167,23 @@ export async function exportVideo(
 
   const needPersonPass = settings.blurBackground || settings.textBehindPerson || settings.greenScreen;
 
+  // ── Background music (offline-rendered, deterministic) ─────────────────
+  let musicSource: AudioBufferSourceNode | null = null;
+  if (settings.music && settings.music !== 'none' && (settings.musicGain ?? 0) > 0) {
+    try {
+      const musicBuffer = await renderMusicTrack(settings.music, totalTimeline);
+      musicSource = audioCtx.createBufferSource();
+      musicSource.buffer = musicBuffer;
+      const musicGain = audioCtx.createGain();
+      musicGain.gain.value = settings.musicGain;
+      musicSource.connect(musicGain).connect(mediaDest);
+      musicSource.start(audioCtx.currentTime + 0.05);
+    } catch (e) {
+      console.warn('[export] music render failed — continuing without music', e);
+      musicSource = null;
+    }
+  }
+
   // ── Single continuous render pass over the timeline ─────────────────────
   await renderTimeline({
     project,
@@ -173,11 +202,13 @@ export async function exportVideo(
     audioCtx,
     mediaDest,
     sfxQueue,
+    captionTiming: captionTimingRef,
     onProgress,
     signal,
   });
 
   sourceVideo.pause();
+  try { musicSource?.stop(); } catch { /* already ended */ }
   elementSource.disconnect();
   onProgress?.({ phase: 'finalizing', progress: 0.995, elapsedSec: (performance.now() - startedAt) / 1000 });
   if (recorder.state !== 'inactive') recorder.stop();
@@ -210,6 +241,7 @@ interface RenderTimelineArgs {
   audioCtx: AudioContext;
   mediaDest: MediaStreamAudioDestinationNode;
   sfxQueue: { id: string; at: number; sfx: string; gain: number }[];
+  captionTiming?: 'word' | 'line';
   onProgress?: (p: ExportProgress) => void;
   signal?: { cancelled: boolean };
 }
@@ -232,6 +264,7 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
     audioCtx,
     mediaDest,
     sfxQueue,
+    captionTiming = 'word',
     onProgress,
     signal,
   } = args;
@@ -266,7 +299,7 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
         timelineT = clipStartTimeline + (srcT - clip.sourceStart);
 
         try {
-          await drawFrame(ctx, sourceVideo, project, settings, timelineT, srcT, width, height, maskCanvas, maskCtx, personCanvas, personCtx, needPersonPass);
+          await drawFrame(ctx, sourceVideo, project, settings, timelineT, srcT, width, height, maskCanvas, maskCtx, personCanvas, personCtx, needPersonPass, captionTiming);
         } catch (err) {
           failed = err;
           sourceVideo.pause();
@@ -336,6 +369,7 @@ async function drawFrame(
   personCanvas: HTMLCanvasElement,
   personCtx: CanvasRenderingContext2D,
   needPersonPass: boolean,
+  captionTiming: 'word' | 'line' = 'word',
 ): Promise<void> {
   const zoom = sampleZooms(project.zooms, t);
 
@@ -426,6 +460,7 @@ async function drawFrame(
       fontScale: 1.3,
       fontFamily,
       layer: 'primary',
+      timing: captionTiming,
     });
     ctx.restore();
   }
@@ -482,11 +517,11 @@ async function drawFrame(
           t <= (s.words[s.words.length - 1]?.end ?? 0) + 0.15,
       );
       if (secondary) {
-        drawCaptionSegment(ctx, secondary, t, { width, height, fontScale: 1.0, fontFamily, layer: 'secondary' });
+        drawCaptionSegment(ctx, secondary, t, { width, height, fontScale: 1.0, fontFamily, layer: 'secondary', timing: captionTiming });
       }
     }
     if (primary && !settings.textBehindPerson) {
-      drawCaptionSegment(ctx, primary, t, { width, height, fontScale: 1.0, fontFamily, layer: 'primary' });
+      drawCaptionSegment(ctx, primary, t, { width, height, fontScale: 1.0, fontFamily, layer: 'primary', timing: captionTiming });
     }
   }
 

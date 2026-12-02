@@ -39,7 +39,9 @@ npm run smoke        # pure-logic smoke tests (styles, SRT, Sinhala, zooms, Surp
 - **Script sync** — paste your clip script (Singlish or native Sinhala); words are aligned to speech with Needleman–Wunsch global alignment (Dice/Levenshtein scoring) and get exact timings. Singlish input is auto-converted before aligning.
 - **Smart Word Correction** — low-confidence words are flagged amber; **“Listen Again”** replays the exact moment for that word; correct it inline (Enter to save).
 - **Bilingual captions** — one click builds a synchronized English second layer; **NLLB-200-distilled-600M** auto-translation runs in-browser (Sinhala ↔ English), fully editable afterwards.
-- **SRT import / export / clipboard**, FM-Abhaya-metric typography via **Abhaya Libre** (OFL) + Noto Serif Sinhala + FM Abhaya if installed locally.
+- **SRT / VTT / TXT import** (plain scripts distributed evenly; subtitle files timed per cue) and **SRT export / clipboard**, plus **legacy FM-Abhaya SRT export** (Unicode→FM-Abhaya, built from akuruAI/Pandukabhaya's MIT mapping) for CapCut/Premiere setups with the classic Sinhala font.
+- **Line timing mode** — whole sentence appears at once instead of word-by-word karaoke.
+- **FM-Abhaya-metric typography** via **Abhaya Libre** (OFL) + Noto Serif Sinhala + FM Abhaya if installed locally.
 - **Script & SRT sync**, per-line styling, per-layer language detection (si / en / mixed).
 
 ### 📤 Export — broadcast grade
@@ -49,7 +51,8 @@ npm run smoke        # pure-logic smoke tests (styles, SRT, Sinhala, zooms, Surp
 - **Text behind person** — trending big-type hook effect, person layered over the text.
 - **Auto background blur** — speaker stays sharp, background melts.
 - Burned-in word-by-word captions (primary + bilingual layer), transitions, SFX mixed in, timeline-accurate cuts.
-- **SRT export** for Premiere / DaVinci / CapCut / YouTube, and one-click SRT copy.
+- **Three procedural backing tracks** (Colombo Nights lo-fi · Tropical Drift island · Rising Waves EDM) — synthesized offline, no downloads, mixed under your voice with a mix-level slider.
+- **SRT export** (Unicode and legacy FM-Abhaya) for Premiere / DaVinci / CapCut / YouTube, and one-click SRT copy.
 
 ### 🤖 AI Models — transparent hub page
 - Live hub probes for all five requested models, honest status per model (in-browser vs local recipe vs evaluation), WebGPU/WASM/CPU capability chips, optional Hugging Face token.

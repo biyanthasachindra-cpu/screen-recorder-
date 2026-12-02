@@ -45,6 +45,7 @@ interface StudioState {
 const defaultSettings: AppSettings = {
   fontFamily: 'abhaya',
   captionFontScale: 1,
+  captionTiming: 'word' as const,
   blurBackground: true,
   webcam: true,
   hfToken: '',
@@ -66,6 +67,8 @@ const defaultExport: ExportSettings = {
   secondaryLayer: true,
   audioBitrate: 192,
   includeSfx: true,
+  music: 'none' as const,
+  musicGain: 0.3,
 };
 
 const initialState: StudioState = {

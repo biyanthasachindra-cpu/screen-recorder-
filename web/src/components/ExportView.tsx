@@ -14,8 +14,10 @@ import {
   Type,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
-import { exportVideo, exportSrt, type ExportProgress } from '../lib/export/exporter';
+import { exportVideo, exportSrt, exportFmAbhayaSrt, type ExportProgress } from '../lib/export/exporter';
 import type { ExportSettings } from '../types';
+import { MUSIC_TRACKS, renderMusicTrack } from '../lib/audio/music';
+import { getSharedAudioContext } from '../lib/audio/sfx';
 
 const RESOLUTIONS: { id: ExportSettings['resolution']; label: string; detail: string }[] = [
   { id: '720', label: '720p', detail: '1280×720' },
@@ -33,15 +35,52 @@ function formatBytes(bytes: number) {
 
 export default function ExportView() {
   const { state, setExportSettings, toast, setStep } = useStudio();
-  const { project, exportSettings } = state;
+  const { project, exportSettings, settings: appSettings } = state;
 
   const [phase, setPhase] = useState<ExportProgress['phase'] | 'idle' | 'done'>('idle');
   const [progress, setProgress] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [result, setResult] = useState<{ url: string; name: string; size: number; extension: string; resolution: string } | null>(null);
   const cancelRef = useRef({ cancelled: false });
+  const [musicPreview, setMusicPreview] = useState(false);
+  const [musicRendering, setMusicRendering] = useState(false);
+  const musicNodeRef = useRef<{ src: AudioBufferSourceNode; gain: GainNode } | null>(null);
 
-  useEffect(() => () => { cancelRef.current.cancelled = true; }, []);
+  useEffect(() => () => {
+    cancelRef.current.cancelled = true;
+    try { musicNodeRef.current?.src.stop(); } catch { /* already stopped */ }
+  }, []);
+
+  const stopMusicPreview = () => {
+    try { musicNodeRef.current?.src.stop(); } catch { /* already stopped */ }
+    musicNodeRef.current?.gain.disconnect();
+    musicNodeRef.current = null;
+    setMusicPreview(false);
+  };
+
+  const toggleMusicPreview = async () => {
+    if (musicPreview) { stopMusicPreview(); return; }
+    if (exportSettings.music === 'none') { toast('info', 'Pick a backing track first'); return; }
+    setMusicRendering(true);
+    try {
+      const buffer = await renderMusicTrack(exportSettings.music, 10);
+      const ctx = getSharedAudioContext();
+      if (ctx.state === 'suspended') await ctx.resume();
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      const gain = ctx.createGain();
+      gain.gain.value = exportSettings.musicGain;
+      src.connect(gain).connect(ctx.destination);
+      src.onended = () => { setMusicPreview(false); musicNodeRef.current = null; };
+      src.start();
+      musicNodeRef.current = { src, gain };
+      setMusicPreview(true);
+    } catch (e: any) {
+      toast('error', `Music preview failed: ${e?.message ?? e}`);
+    } finally {
+      setMusicRendering(false);
+    }
+  };
 
   if (!project.sourceUrl) {
     return (
@@ -149,7 +188,7 @@ export default function ExportView() {
         <ExportToggle
           icon={<Type size={15} color="#3ddc84" />}
           label="Burn captions into video"
-          hint="Word-by-word timing, 53 styles, Abhaya Libre (FM-Abhaya compatible)"
+          hint="Word-by-word timing, 67 styles, Abhaya Libre (FM-Abhaya compatible)"
           on={exportSettings.burnCaptions}
           onToggle={() => setExportSettings({ burnCaptions: !exportSettings.burnCaptions })}
         />
@@ -189,6 +228,37 @@ export default function ExportView() {
           onToggle={() => setExportSettings({ includeSfx: !exportSettings.includeSfx })}
         />
 
+        {/* Background music picker */}
+        <div className="panel" style={{ marginTop: 10, padding: 12, background: 'var(--panel-2)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div className="h2" style={{ fontSize: 11 }}><Music4 size={12} style={{ verticalAlign: -1 }} /> Backing track</div>
+            <button className="btn btn-ghost btn-sm" onClick={toggleMusicPreview} disabled={musicRendering}>
+              {musicRendering ? <Loader2 size={13} className="spin" /> : musicPreview ? 'Stop' : 'Preview'}
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+            {(['none', ...MUSIC_TRACKS.map((t) => t.id)] as const).map((id) => (
+              <button
+                key={id}
+                className={`res-card ${exportSettings.music === id ? 'active' : ''}`}
+                style={{ flex: '1 1 40%', padding: '8px 10px' }}
+                onClick={() => { setExportSettings({ music: id }); stopMusicPreview(); }}
+              >
+                <strong style={{ fontSize: 11 }}>{id === 'none' ? 'Off' : MUSIC_TRACKS.find((t) => t.id === id)?.name}</strong>
+                <small>{id === 'none' ? 'No music' : (MUSIC_TRACKS.find((t) => t.id === id)?.tags.join(' · '))}</small>
+              </button>
+            ))}
+          </div>
+          {exportSettings.music !== 'none' && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 9, fontSize: 11 }} className="dim">
+              Mix level
+              <input type="range" min={0} max={0.6} step={0.02} value={exportSettings.musicGain} onChange={(e) => setExportSettings({ musicGain: Number(e.target.value) })} style={{ flex: 1 }} />
+              <span style={{ fontVariantNumeric: 'tabular-nums', width: 34, textAlign: 'right' }}>{Math.round(exportSettings.musicGain * 100)}%</span>
+            </label>
+          )}
+          <p className="faint" style={{ fontSize: 10, marginTop: 7 }}>Procedural tracks — synthesized live, no downloads, mixed under your voice. Preview plays 10 s.</p>
+        </div>
+
         {/* Progress / result */}
         <div style={{ marginTop: 18 }}>
           {busy && (
@@ -219,8 +289,11 @@ export default function ExportView() {
                 <a className="btn btn-gold" href={result.url} download={result.name} style={{ flex: 1, justifyContent: 'center' }}>
                   <FileVideo size={16} /> Download {result.extension.toUpperCase()}
                 </a>
-                <button className="btn" onClick={() => exportSrt(project, 'primary')} title="Download .srt subtitles">
+                <button className="btn" onClick={() => exportSrt(project, 'primary')} title="Unicode .srt subtitles">
                   <FileDown size={16} /> SRT
+                </button>
+                <button className="btn btn-ghost" onClick={() => exportFmAbhayaSrt(project, 'primary')} title="Legacy FM-Abhaya encoded .srt — for CapCut/Premiere setups with the FM Abhaya font installed">
+                  <FileDown size={16} /> FM-Abhaya
                 </button>
               </div>
             </div>

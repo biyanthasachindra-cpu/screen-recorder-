@@ -153,5 +153,11 @@ console.log('singlish sync coverage:', singlishSynced.coverage);
 const fallback = alignScriptToAsr([], 'hello world from script', 12);
 ok('fallback even spread', fallback.usedFallback && fallback.segments.flatMap((s) => s.words).length === 4);
 
+// 8) FM-Abhaya legacy encoder (round-trip via python-verified table)
+import { unicodeToFmAbhaya, convertSrtToFmAbhaya } from '../src/lib/captions/fmAbhaya';
+ok('FM-Abhaya converts Sinhala, keeps Latin', unicodeToFmAbhaya('අද recipe එකක් හදමු') === 'wo recipe tlla youq');
+const srtOut = convertSrtToFmAbhaya('1\n00:00:00,000 --> 00:00:01,000\nකොහොමද ඔයාලා\n');
+ok('FM-Abhaya SRT timestamps untouched', srtOut.includes('00:00:00,000 --> 00:00:01,000') && srtOut.includes('fldfyduo Thd,d'));
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

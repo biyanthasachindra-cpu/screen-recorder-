@@ -158,12 +158,49 @@ export default function CaptionsView() {
     }
   };
 
-  // ── SRT import/export ──────────────────────────────────────────────────────
+  // ── SRT / VTT / TXT import/export ──────────────────────────────────────────
+  const parseVtt = (text: string) => {
+    // WebVTT: strip header + NOTE blocks, convert identifiers/timestamps, reuse the SRT parser.
+    const body = text
+      .replace(/^\uFEFF?/, '')
+      .replace(/(^|\n)WEBVTT[^\n]*/g, '')
+      .replace(/NOTE[^\n]*(\n(?!\n)[^\n]*)*/g, '')
+      .replace(/(\d{2}:\d{2}:\d{2})\.(\d{3})/g, '$1,$2');
+    return parseSrt(body);
+  };
+
+  const cuesFromPlainText = (text: string) => {
+    // Plain script: chunk into ~7-word cues, distributed evenly across the video.
+    const words = text.split(/\s+/).filter(Boolean);
+    if (!words.length) return [] as { start: number; end: number; text: string }[];
+    const duration = Math.max(1, project.duration || 60);
+    const CHUNK = 7;
+    const chunks: string[] = [];
+    for (let i = 0; i < words.length; i += CHUNK) chunks.push(words.slice(i, i + CHUNK).join(' '));
+    const totalWords = words.length;
+    let acc = 0;
+    return chunks.map((chunk) => {
+      const w = chunk.split(' ').length;
+      const start = (acc / totalWords) * duration;
+      acc += w;
+      const end = (acc / totalWords) * duration;
+      return { start, end, text: chunk };
+    });
+  };
+
   const importSrtFile = async (file: File) => {
     const text = await file.text();
-    const cues = parseSrt(text);
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    let cues: { start: number; end: number; text: string }[];
+    if (ext === 'vtt') {
+      cues = parseVtt(text);
+    } else if (ext === 'txt') {
+      cues = cuesFromPlainText(text);
+    } else {
+      cues = parseSrt(text);
+    }
     if (!cues.length) {
-      toast('error', 'No valid cues found in that SRT file');
+      toast('error', `No usable caption text found in ${file.name}`);
       return;
     }
     const segs = segmentsFromSrt(cues, 'primary', activeStyleId);
@@ -291,13 +328,13 @@ export default function CaptionsView() {
           {/* Secondary (English) layer */}
           {activeSecondary && (
             <div className="caption-overlay secondary">
-              <CaptionLine seg={activeSecondary} t={t} fontScale={0.62} fontFamily={settings.fontFamily} />
+              <CaptionLine seg={activeSecondary} t={t} fontScale={0.62} fontFamily={settings.fontFamily} timing={settings.captionTiming} />
             </div>
           )}
           {/* Primary layer */}
           {activePrimary && (
             <div className="caption-overlay primary">
-              <CaptionLine seg={activePrimary} t={t} fontScale={settings.captionFontScale} fontFamily={settings.fontFamily} />
+              <CaptionLine seg={activePrimary} t={t} fontScale={settings.captionFontScale} fontFamily={settings.fontFamily} timing={settings.captionTiming} />
             </div>
           )}
           {/* Center play toggle */}
@@ -325,8 +362,8 @@ export default function CaptionsView() {
             {transcribing ? 'Transcribing…' : 'Generate AI captions'}
           </button>
           <label className="btn btn-ghost" style={{ cursor: 'pointer' }}>
-            <Upload size={15} /> Import SRT
-            <input type="file" accept=".srt,text/plain" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void importSrtFile(f); e.target.value = ''; }} />
+            <Upload size={15} /> Import SRT · VTT · TXT
+            <input type="file" accept=".srt,.vtt,.txt,text/plain,text/vtt" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void importSrtFile(f); e.target.value = ''; }} />
           </label>
           <button className="btn btn-ghost" onClick={() => exportSrt(project, 'primary')} disabled={!primary.length}>
             <FileDown size={15} /> SRT
@@ -350,6 +387,18 @@ export default function CaptionsView() {
         </div>
 
         {/* Whisper model picker */}
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span className="h2" style={{ fontSize: 10 }}>Timing</span>
+          <div className="seg-toggle" role="group" aria-label="Caption timing mode">
+            <button className="seg-toggle-btn" data-active={settings.captionTiming === 'word'} onClick={() => setSettings({ captionTiming: 'word' })} title="Each word lights up as it is spoken (karaoke-style)">
+              Word by word
+            </button>
+            <button className="seg-toggle-btn" data-active={settings.captionTiming === 'line'} onClick={() => setSettings({ captionTiming: 'line' })} title="The whole sentence appears at once and lingers">
+              Line
+            </button>
+          </div>
+        </div>
+
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <span className="h2" style={{ fontSize: 10 }}>Speech model</span>
           <select
@@ -594,11 +643,13 @@ function CaptionLine({
   t,
   fontScale,
   fontFamily,
+  timing = 'word',
 }: {
   seg: CaptionSegment;
   t: number;
   fontScale: number;
   fontFamily: 'abhaya' | 'noto-sinhala' | 'system';
+  timing?: 'word' | 'line';
 }) {
   const style = CAPTION_STYLE_MAP[seg.styleId] ?? CAPTION_STYLE_MAP['classic-white'];
   const segStart = seg.words[0]?.start ?? 0;
@@ -622,6 +673,9 @@ function CaptionLine({
       if (take <= 0) break;
       wordsToShow.push({ word: w, display: w.text.slice(0, take), active: take >= w.text.length });
       charBudget -= w.text.length + 1;
+    } else if (timing === 'line') {
+      // Line timing — the whole sentence appears at once (Capify “line mode”); nothing dims.
+      wordsToShow.push({ word: w, display: w.text, active: true });
     } else {
       const visible = t >= w.start - 0.06;
       if (!visible) continue;

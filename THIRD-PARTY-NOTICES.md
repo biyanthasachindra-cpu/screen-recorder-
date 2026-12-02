@@ -303,3 +303,5 @@ at <https://github.com/getopenscreen/openscreen/issues>.
   Display, Caveat, Sora, Pacifico, Great Vibes and Exo 2 (Google Fonts, all OFL)
   render the Bunny's-originals styles.
 
+- **akuruAI/Pandukabhaya `fm_abhaya.json`** (MIT, © Paarandika / akuruAI) — the Unicode→legacy FM-Abhaya SRT export reverses this mapping table at runtime; the table ships in `web/src/lib/captions/fm-abhaya-mapping.json`. FM Abhaya itself (© Pushpananda Ekanayaka) is proprietary and is NOT bundled — output requires the reader to have the font installed.
+- **Open-SL sinhala-unicode-converter** (MIT) — referenced for Singlish/transliteration semantics; not bundled.

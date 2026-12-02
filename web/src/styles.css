@@ -360,7 +360,7 @@ input, select, textarea { font-family: var(--font-ui); color: inherit; }
 .toast.warn { border-color: rgba(245, 197, 24, 0.45); }
 .toast.error { border-color: rgba(255, 90, 90, 0.5); }
 
-/* Caption style preview classes (CSS side of the 53 styles) */
+/* Caption style preview classes (CSS side of the 67 styles) */
 .cap-grad-text {
   -webkit-background-clip: text;
   background-clip: text;
@@ -379,3 +379,30 @@ input, select, textarea { font-family: var(--font-ui); color: inherit; }
 
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Segmented timing toggle (Word by word / Line) */
+.seg-toggle {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--panel-2, #17171d);
+  border: 1px solid var(--border, #26262e);
+  border-radius: 10px;
+}
+.seg-toggle-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim, rgba(255,255,255,0.55));
+  font: inherit;
+  font-size: 11px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.seg-toggle-btn:hover { color: var(--text, #fff); }
+.seg-toggle-btn[data-active='true'] {
+  background: linear-gradient(180deg, #ffd54a, #f0b429);
+  color: #231a05;
+  font-weight: 700;
+}

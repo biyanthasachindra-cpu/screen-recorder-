@@ -1,4 +1,4 @@
-// 53 caption styles — Capify-inspired registry.
+// 67 caption styles — Capify-inspired registry (53 Capify-matching + 14 Bunny's Caption Plugin originals, authorized by the author).
 // Each style ships with (a) CSS-class tokens used by the live HTML preview
 // (see styles.css `cap-*`) and (b) canvas paint parameters used by the export renderer.
 
@@ -148,9 +148,9 @@ export const STYLE_CATEGORIES: StyleCategory[] = [
   'Bunnys Originals',
 ];
 
-if (CAPTION_STYLES.length < 53) {
+if (CAPTION_STYLES.length < 67) {
   // Keep the promised count honest; fail loudly in dev rather than silently shipping fewer.
-  console.warn(`[caption-styles] expected at least 53 styles, registry holds ${CAPTION_STYLES.length}`);
+  console.warn(`[caption-styles] expected at least 67 styles, registry holds ${CAPTION_STYLES.length}`);
 }
 
 export const STYLE_COUNT = CAPTION_STYLES.length;
