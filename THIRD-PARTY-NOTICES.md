@@ -273,3 +273,33 @@ and are covered by [LICENSE](LICENSE).
 
 To report an omission or request source for anything bundled here, open an issue
 at <https://github.com/getopenscreen/openscreen/issues>.
+
+## FrameCast Studio Web (`web/`) — browser edition
+
+- **@huggingface/transformers (Xenova)** — Apache-2.0. Runs Whisper/NLLB in the
+  browser. Sinhala ASR models `SinhaSpeech/whisper-small-sinhala-run12-best` and
+  `Lingalingeswaran/whisper-small-sinhala`, fallbacks `Xenova/whisper-small` and
+  `Xenova/whisper-base`, and translation model `Xenova/nllb-200-distilled-600M`
+  are downloaded at runtime from the Hugging Face hub; weights remain the
+  property of their respective authors and are subject to their hub licences.
+- **NSINA — Sinhala ASR corpus** (`Sinhala-NLP/NSINA`, Hugging Face hub) — used
+  only for opt-in Word Error Rate evaluation via the datasets-server API.
+- **Sinhala TTS models** `intellisr/sinhala-tts-piper-v1` (Piper) and
+  `tharindumihi/tts-si-F5-TTS` (F5-TTS) — used through the local recipe in
+  `scripts/sinhala_tts.py`; weights remain the property of their authors.
+- **Bunny's Caption Plugin** (https://github.com/uday629/Bunnys-Caption-Plugin)
+  — the project author states it is fully authorized for this project. Fourteen
+  caption-style concepts (Bunny Sunset, Hormozi Yellow, Money Gold, Gold Luxe
+  3D, Letter Slam, Word Reveal, Red Word Box, Violet Pill, Team Green Box,
+  Ignite Red Glow, Gold Boost, Pink Reach, Documentary Green, Neon Glass) were
+  reimplemented for the web renderer with metric-compatible OFL fonts. No GPL
+  plugin binaries are bundled; the .mogrt motion-graphics templates were not copied.
+- **MediaPipe Tasks Vision (SelfieSegmenter)** — Apache-2.0, used for auto
+  background blur and text-behind-person. The `vision_wasm` files under
+  `web/public/mediapipe/wasm/` are copied verbatim from the npm package.
+- **Abhaya Libre** (Google Fonts, SIL OFL 1.1) — OFL-licensed, metric-compatible
+  twin of FM Abhaya used for Sinhala caption typography. Noto Serif Sinhala
+  (OFL) and Inter (OFL) are also used. Montserrat, Bebas Neue, Anton, Playfair
+  Display, Caveat, Sora, Pacifico, Great Vibes and Exo 2 (Google Fonts, all OFL)
+  render the Bunny's-originals styles.
+

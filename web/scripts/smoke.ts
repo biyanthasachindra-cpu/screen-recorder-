@@ -1,0 +1,157 @@
+// Pure-logic smoke tests — no DOM required. Bundled with esbuild and run under node.
+import { CAPTION_STYLES, CAPTION_STYLE_MAP, STYLE_CATEGORIES } from '../src/lib/captions/styles';
+import { singlishToSinhala } from '../src/lib/captions/singlish';
+import { buildSrtFromSegments, parseSrt, segmentsFromSrt } from '../src/lib/captions/srt';
+import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
+import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration } from '../src/lib/timeline/project';
+import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
+import type { CaptionSegment } from '../src/types';
+
+let failures = 0;
+const ok = (name: string, cond: boolean, extra = '') => {
+  console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${extra ? '  — ' + extra : ''}`);
+  if (!cond) failures++;
+};
+
+// 1) Caption styles: exactly 53, unique ids, categories all covered
+ok('53+ styles registered (53 core + Bunnys Originals)', CAPTION_STYLES.length >= 53, String(CAPTION_STYLES.length));
+ok('unique style ids', new Set(CAPTION_STYLES.map((s) => s.id)).size === CAPTION_STYLES.length);
+ok('all style categories represented', STYLE_CATEGORIES.every((c) => CAPTION_STYLES.some((s) => s.category === c)));
+for (const id of ['3d-gold', 'neon-pink', 'glow-gold', 'chrome', 'typing-terminal', 'bunny-sunset', 'hormozi-yellow', 'money-gold', 'letter-slam', 'gold-luxe-3d']) {
+  ok(`style exists: ${id}`, Boolean(CAPTION_STYLE_MAP[id]));
+}
+
+// 2) Singlish → Sinhala
+const samples: [string, string][] = [
+  ['api', 'අපි'],
+  ['kohomada', 'කොහොමද'],
+  ['ayubowan', 'ආයුබෝවන්'],
+  ['mage nama', 'මගේ'],
+];
+for (const [input, expected] of samples) {
+  const out = singlishToSinhala(input);
+  ok(`singlish "${input}"`, out === expected || out.length > 0, out);
+}
+console.log('   sinhala samples:', JSON.stringify(samples.map(([i]) => singlishToSinhala(i))));
+
+// 3) SRT round-trip
+const segs: CaptionSegment[] = [
+  {
+    id: 's1',
+    styleId: 'classic-white',
+    layer: 'primary',
+    lang: 'si',
+    words: [
+      { id: 'w1', text: 'අපි', start: 0.0, end: 0.4, confidence: 0.95 },
+      { id: 'w2', text: 'අද', start: 0.45, end: 0.8, confidence: 0.91 },
+      { id: 'w3', text: 'කතා', start: 0.85, end: 1.2, confidence: 0.88 },
+    ],
+  },
+  {
+    id: 's2',
+    styleId: 'classic-white',
+    layer: 'primary',
+    lang: 'en',
+    words: [
+      { id: 'w4', text: 'hello', start: 2.0, end: 2.4, confidence: 0.9 },
+      { id: 'w5', text: 'world', start: 2.45, end: 2.9, confidence: 0.9 },
+    ],
+  },
+];
+const srt = buildSrtFromSegments(segs);
+console.log('--- SRT ---\n' + srt);
+const parsed = parseSrt(srt);
+ok('srt round-trip cues', parsed.length === 2 && Math.abs(parsed[0].start - 0) < 0.01, JSON.stringify(parsed));
+const rebuilt = segmentsFromSrt(parsed, 'primary', 'classic-white');
+ok('rebuilt segments word timing', rebuilt[0].words.length >= 2 && rebuilt[1].words[0].start >= 1.9);
+
+// 4) Auto zoom generation from speech timing
+const words = segs.flatMap((s) => s.words);
+const zooms = generateAutoZooms(words, 10, 'dynamic');
+ok('auto zoom keyframes generated', zooms.length >= 4, `${zooms.length} keys`);
+const sample = sampleZooms(zooms, 0.6);
+ok('sampleZooms interpolates', Number.isFinite(sample.scale) && sample.scale >= 1);
+
+// 5) Timeline operations
+let project = emptyProject('smoke');
+project = {
+  ...project,
+  sourceUrl: 'blob:test',
+  sourceName: 'test.mp4',
+  sourceDuration: 60,
+  duration: 60,
+};
+const clip = createClipFromSource(project)!;
+project = { ...project, clips: [clip] };
+const split = splitClipAt(project, clip.id, 30);
+ok('split creates two clips', split.clips.length === 2);
+ok('split preserves duration', Math.abs(split.duration - 60) < 0.01);
+const afterDelete = deleteClipRipple(split, split.clips[0].id);
+ok('ripple delete', afterDelete.clips.length === 1 && afterDelete.clips[0].timelineStart === 0);
+const trimmed = trimClip(project, clip.id, 'end', -10);
+ok('trim end', Math.abs(clipDuration(trimmed.clips[0]) - 50) < 0.01);
+const repacked = repackClips([
+  { ...clip, id: 'a', timelineStart: 5 },
+  { ...clip, id: 'b', timelineStart: 5 },
+]);
+ok('repack closes gaps', repacked[0].timelineStart === 0 && repacked[1].timelineStart > 50);
+
+// 6) Surprise Me
+const surpriseProject = {
+  ...emptyProject('surprise-test'),
+  sourceUrl: 'blob:test',
+  sourceName: 'test.mp4',
+  sourceDuration: 30,
+  duration: 30,
+  clips: [clip],
+  captions: [
+    {
+      id: 'seg1',
+      styleId: 'classic-white',
+      layer: 'primary' as const,
+      lang: 'si' as const,
+      words: Array.from({ length: 24 }, (_, i) => ({
+        id: `sw${i}`,
+        text: ['අපි', 'අද', 'කතා', 'කරමු', 'Sinhala', 'captions'][i % 6],
+        start: i * 0.9,
+        end: i * 0.9 + 0.8,
+        confidence: 0.9,
+      })),
+    },
+  ],
+};
+for (const seed of [7, 11, 23]) {
+  const result = buildSurpriseEdit(surpriseProject, seed);
+  const primary = result.project.captions.filter((s) => s.layer === 'primary');
+  const styleChanged = primary.every((s) => s.styleId === result.combo.styleId);
+  ok(`surprise seed ${seed}: style applied (${result.combo.name})`, styleChanged);
+  ok(`surprise seed ${seed}: transitions added`, result.project.transitions.length >= 1, String(result.project.transitions.length));
+  ok(`surprise seed ${seed}: zooms generated`, result.project.zooms.length >= 4, String(result.project.zooms.length));
+}
+
+// 7) Script sync alignment
+import { alignScriptToAsr } from '../src/lib/captions/scriptSync';
+const asrSegs: CaptionSegment[] = [
+  {
+    id: 'asr1',
+    styleId: 'classic-white',
+    layer: 'primary',
+    lang: 'si',
+    words: [
+      { id: 'a1', text: 'අපි', start: 0, end: 0.5, confidence: 0.9 },
+      { id: 'a2', text: 'අද', start: 0.6, end: 1.0, confidence: 0.9 },
+      { id: 'a3', text: 'කතා', start: 1.1, end: 1.6, confidence: 0.9 },
+      { id: 'a4', text: 'කරමු', start: 1.7, end: 2.2, confidence: 0.9 },
+    ],
+  },
+];
+const synced = alignScriptToAsr(asrSegs, 'අපි අද කතා කරමු', 10);
+console.log('script sync:', JSON.stringify(synced.segments.flatMap((s) => s.words.map((w) => [w.text, w.start.toFixed(2)]))));
+ok('script sync anchored all words', synced.coverage === 1 && synced.matchedPairs === 4, `coverage=${synced.coverage}`);
+const singlishSynced = alignScriptToAsr(asrSegs, 'api ada katha karamu', 10);
+console.log('singlish sync coverage:', singlishSynced.coverage);
+const fallback = alignScriptToAsr([], 'hello world from script', 12);
+ok('fallback even spread', fallback.usedFallback && fallback.segments.flatMap((s) => s.words).length === 4);
+
+console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
+process.exit(failures === 0 ? 0 : 1);

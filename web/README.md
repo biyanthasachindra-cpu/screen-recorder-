@@ -1,0 +1,79 @@
+# FrameCast Studio Web — Capify-class browser studio for Sinhala creators
+
+An **all-in-one professional browser-based screen recorder, video editor, and AI caption generator** — no install, nothing leaves your machine. Built for Sinhala content creators, with first-class support for **Sinhala, English and mixed Sinhala–English** media.
+
+> Lives in [`web/`](.) of the [biyanthasachindra-cpu/screen-recorder-](https://github.com/biyanthasachindra-cpu/screen-recorder-) repository — an MIT-licensed derivative of OpenScreen/FrameCast Studio. All work is tracked in that repository; the running instance is only a preview.
+
+## Run it
+
+```bash
+cd web
+npm install          # Node 22, npm 10
+npm run dev          # http://localhost:4173 (bound to 0.0.0.0)
+npm run build        # type-check + production bundle
+npm run smoke        # pure-logic smoke tests (styles, SRT, Sinhala, zooms, Surprise Me, script sync)
+```
+
+## Feature map
+
+### 🔴 Record — professional capture
+- Record **screen / window / browser tab** with system audio + microphone + circular **webcam bubble** (gold ring), composited live on a canvas.
+- **Auto frame capture** — activity-driven sampling saves key frames automatically while you record (also manual “Capture frame now”).
+- Screen-reader–friendly start/stop, live input-level meter, works entirely in-browser (`getDisplayMedia` + `MediaRecorder`), recordings never leave your machine.
+
+### ✂️ Edit — pro timeline
+- Multi-clip timeline on one sequence: **ripple cuts, drag to move, edge-trim, split at playhead, ripple delete**, snap, 50-step **undo/redo**.
+- **Speech-following auto zoom** — zoom keyframes land on the words that matter (numbers, brands, ALLCAPS, longest/emphasized words), eased in/out, three intensities (1.18× / 1.32× / 1.5×). Follows Whisper word timestamps, so zooms *flow with speech*.
+- **Zoom transitions** (Fade / Slide / Zoom / Wipe / Blur / Flash) applied at clip boundaries, previewed live.
+- **Sound effects** — 12 synthesized broadcast SFX (whoosh, pop, shutter, ding, riser, sub-drop, keyboard burst…) mixed into exports via Web Audio, no asset downloads.
+- **Scene detection** — samples the source at 2 fps and flags cuts (8×8 luma grid), auto-captures frames at every cut.
+- **Surprise Me** — one-click complete auto edit: beat cuts, caption style, speech-synced zooms, transitions, SFX — plus **“Try Another”** to cycle eight curated combos (Gold Rush, Island Premiere, Neon Night Drive, Clean Broadcast, Chrome Impact, Karaoke King, Monsoon Minimal, Duet Split).
+
+### 💬 AI Captions — Sinhala-first
+- **Word-by-word captions** with millisecond timings, powered locally in your browser by **Whisper** (WebGPU → WASM fallback, quantized):
+  - `SinhaSpeech/whisper-small-sinhala-run12-best` *(default)*
+  - `Lingalingeswaran/whisper-small-sinhala`
+  - automatic fallback to `Xenova/whisper-small` / `whisper-base` when a hub repo lacks ONNX exports
+- **67 caption styles** (53 Capify-matching styles across Essential / 3D & Depth / Neon & Glow / Metal & Chrome / Highlight / Typing & Motion / Sinhala Special / Bilingual, **plus 14 ported from Bunny’s Caption Plugin** — see NOTICE) — including **3D Gold, Neon, Glow, Chrome, Typing effects, Karaoke Fill, Letter Slam, Word Reveal, Hormozi Yellow, Money Gold, Gold Luxe 3D**.
+- **Singlish → Sinhala** transliteration (rule-based + 60-word dictionary) — type captions without a Sinhala keyboard.
+- **Script sync** — paste your clip script (Singlish or native Sinhala); words are aligned to speech with Needleman–Wunsch global alignment (Dice/Levenshtein scoring) and get exact timings. Singlish input is auto-converted before aligning.
+- **Smart Word Correction** — low-confidence words are flagged amber; **“Listen Again”** replays the exact moment for that word; correct it inline (Enter to save).
+- **Bilingual captions** — one click builds a synchronized English second layer; **NLLB-200-distilled-600M** auto-translation runs in-browser (Sinhala ↔ English), fully editable afterwards.
+- **SRT import / export / clipboard**, FM-Abhaya-metric typography via **Abhaya Libre** (OFL) + Noto Serif Sinhala + FM Abhaya if installed locally.
+- **Script & SRT sync**, per-line styling, per-layer language detection (si / en / mixed).
+
+### 📤 Export — broadcast grade
+- **MP4 (H.264)** when the browser supports it, else WebM VP9 — automatic probe.
+- **Up to 4K UHD (3840×2160)**, 1440p QHD, 1080p, 720p, or source resolution; 30/60 fps; 45 Mbps at 4K.
+- **Green-screen export (#00FF00)** — person isolated via MediaPipe selfie segmentation, background keyed out.
+- **Text behind person** — trending big-type hook effect, person layered over the text.
+- **Auto background blur** — speaker stays sharp, background melts.
+- Burned-in word-by-word captions (primary + bilingual layer), transitions, SFX mixed in, timeline-accurate cuts.
+- **SRT export** for Premiere / DaVinci / CapCut / YouTube, and one-click SRT copy.
+
+### 🤖 AI Models — transparent hub page
+- Live hub probes for all five requested models, honest status per model (in-browser vs local recipe vs evaluation), WebGPU/WASM/CPU capability chips, optional Hugging Face token.
+- **NSINA benchmark** — streams reference audio from `Sinhala-NLP/NSINA` (datasets-server), transcribes with your caption model, reports per-sample and mean **Word Error Rate**.
+- **Sinhala TTS** — `intellisr/sinhala-tts-piper-v1` (Piper) and `tharindumihi/tts-si-F5-TTS` (F5-TTS) ship as local recipes via [`scripts/sinhala_tts.py`](../scripts/sinhala_tts.py); in-browser rough si-LK preview via SpeechSynthesis.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `1`–`5` | Record / Edit / Captions / Export / Models |
+| `Ctrl/Cmd + Z` | Undo |
+| `Ctrl/Cmd + Shift + Z` | Redo |
+| `Ctrl/Cmd + S` | Jump to Export |
+
+## Privacy
+
+- Recording, editing, captioning and exporting run **locally**. Mic/webcam frames never leave the tab.
+- Network calls: Google Fonts (preview), Hugging Face hub (model weights, cached by your browser), datasets-server (NSINA only when you press “Run WER benchmark”).
+- The HF token (optional) is stored in `localStorage` and sent only to `huggingface.co`.
+
+## Notes & honest limits
+
+- In-browser Whisper downloads ~150–500 MB of weights on first use; both Sinhala fine-tunes are public. If the SinhaSpeech/Lingalingeswaran repos lack ONNX exports, the app falls back to `Xenova/whisper-small` automatically and says so.
+- F5-TTS and Piper are **native** runtimes — they cannot run inside a browser tab; use the bundled recipe, then import the WAV.
+- MP4 recording support varies by browser (best in Chrome/Safari); fallback is VP9 WebM.
+- Green-screen and text-behind-person require the MediaPipe selfie segmentation model (downloaded from storage.googleapis.com on first use) — if it can’t load, those toggles fail with a clear message instead of silently faking.

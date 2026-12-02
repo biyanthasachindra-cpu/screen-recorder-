@@ -1,0 +1,280 @@
+import { useEffect, useRef, useState, type JSX } from 'react';
+import {
+  FileDown,
+  Loader2,
+  MonitorPlay,
+  Monitor,
+  CheckCircle2,
+  Info,
+  Clapperboard,
+  FileVideo,
+  Music4,
+  UserRound,
+  Droplets,
+  Type,
+} from 'lucide-react';
+import { useStudio } from '../state/store';
+import { exportVideo, exportSrt, type ExportProgress } from '../lib/export/exporter';
+import type { ExportSettings } from '../types';
+
+const RESOLUTIONS: { id: ExportSettings['resolution']; label: string; detail: string }[] = [
+  { id: '720', label: '720p', detail: '1280×720' },
+  { id: '1080', label: '1080p', detail: '1920×1080 · HD' },
+  { id: '1440', label: '1440p', detail: '2560×1440 · QHD' },
+  { id: '2160', label: '4K', detail: '3840×2160 · UHD' },
+  { id: 'original', label: 'Source', detail: 'native size' },
+];
+
+function formatBytes(bytes: number) {
+  if (bytes > 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes > 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / 1024).toFixed(0)} KB`;
+}
+
+export default function ExportView() {
+  const { state, setExportSettings, toast, setStep } = useStudio();
+  const { project, exportSettings } = state;
+
+  const [phase, setPhase] = useState<ExportProgress['phase'] | 'idle' | 'done'>('idle');
+  const [progress, setProgress] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
+  const [result, setResult] = useState<{ url: string; name: string; size: number; extension: string; resolution: string } | null>(null);
+  const cancelRef = useRef({ cancelled: false });
+
+  useEffect(() => () => { cancelRef.current.cancelled = true; }, []);
+
+  if (!project.sourceUrl) {
+    return (
+      <div className="main-area" style={{ alignItems: 'center', justifyContent: 'center' }}>
+        <div className="empty-hint" style={{ maxWidth: 420 }}>
+          <Clapperboard size={40} strokeWidth={1.5} color="#f5c518" />
+          <div className="h1" style={{ fontSize: 18 }}>Nothing to export yet</div>
+          <p className="dim">Record or import a video first — your exports will appear here.</p>
+          <button className="btn btn-gold" onClick={() => setStep('record')}><Monitor size={16} /> Go to Recorder</button>
+        </div>
+      </div>
+    );
+  }
+
+  const runExport = async () => {
+    cancelRef.current = { cancelled: false };
+    setResult(null);
+    setPhase('preparing');
+    setProgress(0);
+    try {
+      const res = await exportVideo(project, exportSettings, {
+        signal: cancelRef.current,
+        onProgress: (p) => {
+          setPhase(p.phase);
+          setProgress(p.progress);
+          setElapsed(p.elapsedSec);
+        },
+      });
+      const size = res.blob.size;
+      const name = `${project.name.replace(/\s+/g, '-').toLowerCase() || 'framecast-export'}-${res.resolution.height}p.${res.extension}`;
+      setResult({ url: res.url, name, size, extension: res.extension, resolution: `${res.resolution.width}×${res.resolution.height}` });
+      setPhase('done');
+      toast('success', `Export finished — ${formatBytes(size)} ${res.extension.toUpperCase()}`);
+    } catch (e: any) {
+      console.error(e);
+      setPhase('idle');
+      toast('error', e?.message ?? `Export failed: ${e}`);
+    }
+  };
+
+  const cancel = () => {
+    cancelRef.current.cancelled = true;
+    setPhase('idle');
+    toast('warn', 'Export cancelled');
+  };
+
+  const busy = phase === 'preparing' || phase === 'rendering' || phase === 'finalizing';
+  const primaryLines = project.captions.filter((s) => s.layer === 'primary').length;
+
+  return (
+    <div className="export-layout">
+      {/* ── Left: settings ── */}
+      <section className="panel" style={{ padding: 18, overflowY: 'auto' }}>
+        <div className="h1" style={{ fontSize: 19, display: 'flex', alignItems: 'center', gap: 10 }}>
+          <FileDown size={22} color="#f5c518" /> Export your masterpiece
+        </div>
+        <p className="dim" style={{ marginTop: 6, lineHeight: 1.5 }}>
+          MP4 / WebM up to 4K UHD with burned-in Sinhala or bilingual captions, green-screen background
+          removal, text-behind-person and FM-Abhaya-compatible typography — straight from your browser.
+        </p>
+
+        <div className="h2" style={{ margin: '16px 0 8px' }}>Resolution</div>
+        <div className="res-grid">
+          {RESOLUTIONS.map((r) => (
+            <button key={r.id} className={`res-card ${exportSettings.resolution === r.id ? 'active' : ''}`} onClick={() => setExportSettings({ resolution: r.id })}>
+              <strong>{r.label}</strong>
+              <small>{r.detail}</small>
+            </button>
+          ))}
+        </div>
+        {exportSettings.resolution === '2160' && (
+          <p className="faint" style={{ fontSize: 10.5, marginTop: 6 }}>
+            4K export renders on a 3840×2160 canvas — heavy on low-power machines; expect longer render times.
+          </p>
+        )}
+
+        <div style={{ display: 'flex', gap: 12, marginTop: 16, flexWrap: 'wrap' }}>
+          <div style={{ flex: 1, minWidth: 150 }}>
+            <div className="h2" style={{ marginBottom: 8 }}>Frame rate</div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {[30, 60].map((f) => (
+                <button key={f} className={`res-card ${exportSettings.fps === f ? 'active' : ''}`} style={{ flex: 1 }} onClick={() => setExportSettings({ fps: f as 30 | 60 })}>
+                  <strong>{f}</strong><small>fps</small>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div style={{ flex: 1, minWidth: 190 }}>
+            <div className="h2" style={{ marginBottom: 8 }}>Container</div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {([
+                { id: 'auto', label: 'Auto' },
+                { id: 'mp4', label: 'MP4' },
+                { id: 'webm', label: 'WebM' },
+              ] as { id: ExportSettings['container']; label: string }[]).map((c) => (
+                <button key={c.id} className={`res-card ${exportSettings.container === c.id ? 'active' : ''}`} style={{ flex: 1 }} onClick={() => setExportSettings({ container: c.id })}>
+                  <strong>{c.label}</strong><small>{c.id === 'auto' ? 'MP4 if supported' : c.id === 'mp4' ? 'H.264' : 'VP9'}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="h2" style={{ margin: '16px 0 8px' }}>Cinematic features</div>
+        <ExportToggle
+          icon={<Type size={15} color="#3ddc84" />}
+          label="Burn captions into video"
+          hint="Word-by-word timing, 53 styles, Abhaya Libre (FM-Abhaya compatible)"
+          on={exportSettings.burnCaptions}
+          onToggle={() => setExportSettings({ burnCaptions: !exportSettings.burnCaptions })}
+        />
+        <ExportToggle
+          icon={<FileDown size={15} color="#7cc4ff" />}
+          label="Include bilingual second layer"
+          hint="English translation rendered below the Sinhala line"
+          on={exportSettings.secondaryLayer}
+          onToggle={() => setExportSettings({ secondaryLayer: !exportSettings.secondaryLayer })}
+        />
+        <ExportToggle
+          icon={<Droplets size={15} color="#f5c518" />}
+          label="Auto blur background"
+          hint="MediaPipe person segmentation keeps you sharp, blurs the room"
+          on={exportSettings.blurBackground}
+          onToggle={() => setExportSettings({ blurBackground: !exportSettings.blurBackground })}
+        />
+        <ExportToggle
+          icon={<UserRound size={15} color="#ff9ecf" />}
+          label="Text behind person"
+          hint="The trending effect — big bold caption text sandwiched behind you"
+          on={exportSettings.textBehindPerson}
+          onToggle={() => setExportSettings({ textBehindPerson: !exportSettings.textBehindPerson, burnCaptions: true })}
+        />
+        <ExportToggle
+          icon={<MonitorPlay size={15} color="#5dff8f" />}
+          label="Green screen background (#00FF00)"
+          hint="Chroma-key output for use in other editors — person only, transparent-ready"
+          on={exportSettings.greenScreen}
+          onToggle={() => setExportSettings({ greenScreen: !exportSettings.greenScreen })}
+        />
+        <ExportToggle
+          icon={<Music4 size={15} color="#d5a6ff" />}
+          label="Mix sound effects into audio"
+          hint="Whooshes, pops and hits you placed on the timeline"
+          on={exportSettings.includeSfx}
+          onToggle={() => setExportSettings({ includeSfx: !exportSettings.includeSfx })}
+        />
+
+        {/* Progress / result */}
+        <div style={{ marginTop: 18 }}>
+          {busy && (
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                <span className="h2" style={{ fontSize: 10 }}>{phase === 'preparing' ? 'Preparing renderer…' : phase === 'finalizing' ? 'Finalising…' : 'Rendering frames…'}</span>
+                <span className="dim" style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{Math.round(progress * 100)}% · {elapsed.toFixed(1)}s</span>
+              </div>
+              <div className="progress-track" style={{ height: 10 }}>
+                <div className="progress-fill" style={{ width: `${Math.round(progress * 100)}%` }} />
+              </div>
+              <button className="btn btn-ghost btn-block" style={{ marginTop: 10 }} onClick={cancel}>Cancel export</button>
+            </div>
+          )}
+          {!busy && (
+            <button className="btn btn-gold btn-block" style={{ fontSize: 16, padding: '14px 16px' }} onClick={runExport}>
+              <FileDown size={19} /> Export video
+            </button>
+          )}
+          {result && (
+            <div className="panel" style={{ marginTop: 12, padding: 12, borderColor: 'rgba(61,220,132,0.4)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                <CheckCircle2 size={17} color="#3ddc84" />
+                <strong>Export ready — {result.resolution} · {formatBytes(result.size)} · {result.extension.toUpperCase()}</strong>
+              </div>
+              <video src={result.url} controls style={{ width: '100%', borderRadius: 8, background: '#000' }} />
+              <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                <a className="btn btn-gold" href={result.url} download={result.name} style={{ flex: 1, justifyContent: 'center' }}>
+                  <FileVideo size={16} /> Download {result.extension.toUpperCase()}
+                </a>
+                <button className="btn" onClick={() => exportSrt(project, 'primary')} title="Download .srt subtitles">
+                  <FileDown size={16} /> SRT
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* ── Right: summary ── */}
+      <aside className="panel" style={{ padding: 18, alignSelf: 'start' }}>
+        <div className="h2">Project summary</div>
+        <div className="export-summary" style={{ marginTop: 10 }}>
+          <div><span>Source</span><span style={{ color: 'var(--text)', textAlign: 'right' }}>{project.sourceName || 'Recording'}</span></div>
+          <div><span>Timeline</span><span>{project.duration.toFixed(1)}s · {project.clips.length} clip{project.clips.length === 1 ? '' : 's'}</span></div>
+          <div><span>Caption lines</span><span>{primaryLines}{state.project.captions.some((s) => s.layer === 'secondary') ? ' + EN layer' : ''}</span></div>
+          <div><span>Zoom keyframes</span><span>{project.zooms.length}</span></div>
+          <div><span>Transitions</span><span>{project.transitions.length}</span></div>
+          <div><span>Sound effects</span><span>{project.sfx.length}</span></div>
+          <div><span>Frames captured</span><span>{project.assets.frames.length}</span></div>
+        </div>
+
+        <div className="panel" style={{ marginTop: 14, padding: 12, background: 'var(--panel-2)' }}>
+          <div className="h2" style={{ fontSize: 10, marginBottom: 8 }}><Info size={11} style={{ verticalAlign: -1 }} /> Good to know</div>
+          <ul style={{ fontSize: 11, color: 'var(--text-dim)', lineHeight: 1.6, paddingLeft: 16 }}>
+            <li>MP4 (H.264) is selected automatically in Chrome &amp; Safari; Firefox/others fall back to WebM VP9.</li>
+            <li>Abhaya Libre is the open, metric-compatible twin of FM Abhaya used for Sinhala caption rendering. If you have FM Abhaya installed, it will be used via your system font.</li>
+            <li>SRT export writes standard SubRip — import into Premiere, DaVinci, CapCut or YouTube.</li>
+            <li>Green screen keeps only the detected person on #00FF00 — ideal for chroma-key in any NLE.</li>
+          </ul>
+        </div>
+
+        <div className="panel" style={{ marginTop: 12, padding: 12, background: 'var(--panel-2)' }}>
+          <div className="h2" style={{ fontSize: 10, marginBottom: 8 }}>4K checklist</div>
+          <ul style={{ fontSize: 11, color: 'var(--text-dim)', lineHeight: 1.6, paddingLeft: 16 }}>
+            <li>Source should be ≥1440p for a crisp 4K result.</li>
+            <li>Close other heavy tabs — encoder runs in real time.</li>
+            <li>Prefer “Original” if your source is already 4K.</li>
+          </ul>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function ExportToggle({ icon, label, hint, on, onToggle }: { icon: JSX.Element; label: string; hint: string; on: boolean; onToggle: () => void }) {
+  return (
+    <div className="toggle-row" style={{ marginBottom: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <span style={{ flexShrink: 0 }}>{icon}</span>
+        <div>
+          <div className="toggle-label">{label}</div>
+          <div className="toggle-hint">{hint}</div>
+        </div>
+      </div>
+      <button className="switch" data-on={on} onClick={onToggle} aria-pressed={on} aria-label={`Toggle ${label}`} />
+    </div>
+  );
+}

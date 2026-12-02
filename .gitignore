@@ -141,3 +141,6 @@ workbench/fixtures/
 /aur_ci.pub
 /aur_known_hosts
 tmp_handoff.md
+
+# Optional offline copy of MediaPipe wasm (npm run copy:mediapipe)
+web/public/mediapipe/
