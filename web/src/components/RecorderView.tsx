@@ -113,7 +113,10 @@ export default function RecorderView() {
     }
     importBlob.current = result.blob;
     const framesToKeep = [...frames, ...result.frames];
-    loadSource('recording.webm', result.url, Math.max(0.5, result.durationSec), framesToKeep);
+    loadSource('recording.webm', result.url, Math.max(0.5, result.durationSec), framesToKeep, result.cursorTrack);
+    if ((result.cursorTrack?.length ?? 0) >= 4) {
+      toast('success', `Tracked ${result.cursorTrack.filter((s) => s.click).length} clicks — try “Click zooms” in the editor`);
+    }
     toast('success', `Saved ${formatClock(result.durationSec)} recording — ready to edit`);
   };
 

@@ -1,7 +1,7 @@
 // Automatic zoom-to-important-content generation.
 // Driven by speech timing: zooms land on the words speech makes important.
 
-import type { CaptionWord, ZoomKeyframe } from '../../types';
+import type { CaptionWord, CursorSample, ZoomKeyframe } from '../../types';
 import { uid } from '../captions/srt';
 
 export type ZoomIntensity = 'subtle' | 'dynamic' | 'bold';
@@ -122,4 +122,43 @@ export function sampleZooms(zooms: ZoomKeyframe[], time: number): ZoomSample {
     x: prev.x + (next.x - prev.x) * eased,
     y: prev.y + (next.y - prev.y) * eased,
   };
+}
+
+/**
+ * Screen-Studio-style click zooms — built from the pointer track captured while recording.
+ * Every click cluster gets an eased hold zoom; far-apart clicks only, capped at 10.
+ */
+export function generateClickZooms(track: CursorSample[], duration: number): ZoomKeyframe[] {
+  if (!track.length || duration <= 0) return [];
+  const clicks = track
+    .filter((s) => s.click && s.t >= 0 && s.t <= duration)
+    .sort((a, b) => a.t - b.t);
+
+  // Greedy clustering: one zoom per burst of clicks, min 2.2s apart.
+  const chosen: CursorSample[] = [];
+  let lastT = -Infinity;
+  for (const c of clicks) {
+    if (c.t - lastT < 2.2) {
+      // keep the first click of a burst only if we have room — skip the rest
+      continue;
+    }
+    chosen.push(c);
+    lastT = c.t;
+    if (chosen.length >= 10) break;
+  }
+
+  const zooms: ZoomKeyframe[] = [];
+  for (const c of chosen) {
+    const fx = clamp(c.x, 0.24, 0.76);
+    const fy = clamp(c.y, 0.26, 0.72);
+    const tIn = Math.max(0, c.t - 0.18);
+    const tPeak = Math.min(duration, c.t + 0.14);
+    const tHold = Math.min(duration, c.t + 1.25);
+    const tOut = Math.min(duration, c.t + 1.85);
+    zooms.push({ id: uid('clickzoom'), time: tIn, scale: 1, x: fx, y: fy, easing: 'smooth' });
+    zooms.push({ id: uid('clickzoom'), time: tPeak, scale: 1.55, x: fx, y: fy, easing: 'smooth' });
+    zooms.push({ id: uid('clickzoom'), time: tHold, scale: 1.55, x: fx, y: fy, easing: 'smooth' });
+    zooms.push({ id: uid('clickzoom'), time: tOut, scale: 1, x: fx, y: fy, easing: 'smooth' });
+  }
+  return zooms;
 }

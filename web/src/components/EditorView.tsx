@@ -6,6 +6,7 @@ import {
   Trash2,
   Wand2,
   ZoomIn,
+  MousePointerClick,
   ZoomOut,
   Sparkles,
   Music4,
@@ -55,8 +56,10 @@ export default function EditorView() {
     surpriseMe,
     generateZooms,
     clearAutoZooms,
+    addClickZooms,
   } = useStudio();
   const { project, selectedClipId, surpriseLabel, lastSurpriseNotes } = state;
+  const clickCount = (project.cursorTrack ?? []).filter((s) => s.click).length;
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -360,7 +363,7 @@ export default function EditorView() {
         {/* Auto zoom */}
         <div>
           <div className="h2" style={{ marginBottom: 8 }}>Auto zoom <span style={{ color: 'var(--text-faint)' }}>· speech-timed</span></div>
-          <div className="effect-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+          <div className="effect-grid" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }}>
             {([
               { id: 'subtle', label: 'Subtle 1.18×' },
               { id: 'dynamic', label: 'Dynamic 1.32×' },
@@ -374,6 +377,10 @@ export default function EditorView() {
             <button className="effect-btn" onClick={clearAutoZooms} title="Remove all auto zooms">
               <ZoomOut size={16} />
               Clear ({zoomCount})
+            </button>
+            <button className="effect-btn" onClick={() => { addClickZooms(); toast('success', `Click zooms added${clickCount ? ` from ${clickCount} tracked clicks` : ''}`); }} disabled={clickCount < 2} title={clickCount >= 2 ? 'Eased zooms at every click (captured while you recorded)' : 'Record a session with clicks first'}>
+              <MousePointerClick size={16} />
+              Click zooms{clickCount >= 2 ? ` (${clickCount})` : ''}
             </button>
           </div>
           <p className="faint" style={{ fontSize: 10, marginTop: 6 }}>

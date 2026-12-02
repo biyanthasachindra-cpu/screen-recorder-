@@ -159,5 +159,21 @@ ok('FM-Abhaya converts Sinhala, keeps Latin', unicodeToFmAbhaya('අද recipe �
 const srtOut = convertSrtToFmAbhaya('1\n00:00:00,000 --> 00:00:01,000\nකොහොමද ඔයාලා\n');
 ok('FM-Abhaya SRT timestamps untouched', srtOut.includes('00:00:00,000 --> 00:00:01,000') && srtOut.includes('fldfyduo Thd,d'));
 
+// 9) Click-track zooms (Screen-Studio style, from recorded pointer)
+import { generateClickZooms } from '../src/lib/fx/autoZoom';
+const track = [
+  { x: 0.3, y: 0.4, t: 1, click: true },
+  { x: 0.32, y: 0.41, t: 1.2, click: true },   // same burst → merged
+  { x: 0.7, y: 0.5, t: 4.5, click: true },
+  { x: 0.5, y: 0.6, t: 8, click: true },
+  { x: 0.5, y: 0.6, t: 9, click: false },
+];
+const clickZooms = generateClickZooms(track as any, 10);
+const peaks = clickZooms.filter((z) => z.scale === 1.55);
+ok('click zooms: two hold keyframes per burst', peaks.length === 6, `peaks=${peaks.length}`);
+const neutral = clickZooms.filter((z) => z.scale === 1).length;
+ok('click zooms: 3 bursts produce 12 keyframes', clickZooms.length === 12 && neutral === 6 && peaks.length === 6, `total=${clickZooms.length}`);
+ok('click zooms: empty track is safe', generateClickZooms([], 10).length === 0);
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

@@ -340,6 +340,76 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
   }
 }
 
+function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function drawBackdrop(
+  ctx: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  vw: number,
+  vh: number,
+  width: number,
+  height: number,
+  kind: 'blur' | 'sunset' | 'ocean' | 'studio' | 'light' | 'black',
+): void {
+  if (kind === 'black') {
+    ctx.fillStyle = '#050507';
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
+  if (kind === 'sunset') {
+    const g = ctx.createLinearGradient(0, 0, width, height);
+    g.addColorStop(0, '#ff9966');
+    g.addColorStop(0.45, '#ff5e62');
+    g.addColorStop(1, '#8e2de2');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
+  if (kind === 'ocean') {
+    const g = ctx.createLinearGradient(0, 0, width, height);
+    g.addColorStop(0, '#43c6ac');
+    g.addColorStop(1, '#191654');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
+  if (kind === 'studio') {
+    const g = ctx.createRadialGradient(width / 2, height * 0.42, height * 0.1, width / 2, height / 2, Math.max(width, height) * 0.78);
+    g.addColorStop(0, '#2b2b33');
+    g.addColorStop(1, '#0b0b10');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
+  if (kind === 'light') {
+    const g = ctx.createLinearGradient(0, 0, 0, height);
+    g.addColorStop(0, '#f5f3ee');
+    g.addColorStop(1, '#d9d5cb');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
+  // default: blurred, darkened cover of the source itself
+  ctx.save();
+  ctx.filter = 'blur(26px) brightness(0.55) saturate(1.1)';
+  const coverScale = Math.max(width / vw, height / vh) * 1.12;
+  const dw = vw * coverScale;
+  const dh = vh * coverScale;
+  ctx.drawImage(video, (width - dw) / 2, (height - dh) / 2, dw, dh);
+  ctx.restore();
+  ctx.fillStyle = 'rgba(8,8,12,0.28)';
+  ctx.fillRect(0, 0, width, height);
+}
+
 function seekVideo(video: HTMLVideoElement, t: number): Promise<void> {
   return new Promise((resolve) => {
     if (Math.abs(video.currentTime - t) < 0.004) {
@@ -393,16 +463,22 @@ async function drawFrame(
     ctx.fillStyle = '#00ff00';
     ctx.fillRect(0, 0, width, height);
   } else {
-    ctx.save();
-    ctx.filter = 'blur(26px) brightness(0.55) saturate(1.1)';
-    const coverScale = Math.max(width / vw, height / vh) * 1.12;
-    const dw = vw * coverScale;
-    const dh = vh * coverScale;
-    ctx.drawImage(video, (width - dw) / 2, (height - dh) / 2, dw, dh);
-    ctx.restore();
-    ctx.fillStyle = 'rgba(8,8,12,0.28)';
-    ctx.fillRect(0, 0, width, height);
+    drawBackdrop(ctx, video, vw, vh, width, height, settings.background ?? 'blur');
   }
+
+  // Composition: shrink the screen-recording frame into the scene with padding,
+  // rounded corners and a drop shadow (Capify/Screen-Studio look).
+  const padFrac = Math.min(0.18, Math.max(0, settings.videoPadding ?? 0));
+  const radiusFrac = Math.min(0.09, Math.max(0, settings.cornerRadius ?? 0));
+  const shadowStrength = Math.min(1, Math.max(0, settings.shadow ?? 0));
+  const composing = !settings.greenScreen;
+  const padX = composing ? Math.round(cw * padFrac) : 0;
+  const padY = composing ? Math.round(ch * padFrac) : 0;
+  const frameW = Math.max(16, cw - padX * 2);
+  const frameH = Math.max(16, ch - padY * 2);
+  const frameX = cx + padX;
+  const frameY = cy + padY;
+  const cornerR = composing ? Math.round(Math.min(frameW, frameH) * radiusFrac) : 0;
 
   // ── Transition-in effect for the active clip ───────────────────────────────
   const activeClip = clipAtTime(project.clips, t).clip;
@@ -444,7 +520,35 @@ async function drawFrame(
       ctx.filter = `blur(${Math.round((1 - transitionProgress) * 16)}px)`;
     }
   }
-  ctx.drawImage(video, cx, cy, cw, ch);
+  // Composed frame: rounded clip + drop shadow over the backdrop
+  if (cornerR > 0 || shadowStrength > 0 || padFrac > 0) {
+    ctx.save();
+    if (shadowStrength > 0) {
+      ctx.shadowColor = `rgba(0,0,0,${0.55 * shadowStrength})`;
+      ctx.shadowBlur = Math.round(60 * shadowStrength);
+      ctx.shadowOffsetY = Math.round(22 * shadowStrength);
+      ctx.fillStyle = 'rgba(0,0,0,1)';
+      roundRectPath(ctx, frameX, frameY, frameW, frameH, cornerR);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+    }
+    roundRectPath(ctx, frameX, frameY, frameW, frameH, cornerR);
+    ctx.clip();
+    ctx.drawImage(video, frameX, frameY, frameW, frameH);
+    ctx.restore();
+    if (cornerR > 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+      ctx.lineWidth = Math.max(1, Math.round(height * 0.0012));
+      roundRectPath(ctx, frameX + 0.5, frameY + 0.5, frameW - 1, frameH - 1, cornerR);
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else {
+    ctx.drawImage(video, frameX, frameY, frameW, frameH);
+  }
   ctx.restore();
   ctx.filter = 'none';
 
@@ -486,11 +590,11 @@ async function drawFrame(
 
       personCtx.clearRect(0, 0, width, height);
       personCtx.save();
-      personCtx.drawImage(video, cx, cy, cw, ch);
+      personCtx.drawImage(video, frameX, frameY, frameW, frameH);
       personCtx.globalCompositeOperation = 'destination-in';
       personCtx.imageSmoothingEnabled = true;
       personCtx.imageSmoothingQuality = 'high';
-      personCtx.drawImage(maskCanvas, cx, cy, cw, ch);
+      personCtx.drawImage(maskCanvas, frameX, frameY, frameW, frameH);
       personCtx.restore();
 
       ctx.drawImage(personCanvas, 0, 0);

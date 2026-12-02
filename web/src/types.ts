@@ -60,6 +60,13 @@ export interface FrameCapture {
   label: string;
 }
 
+export interface CursorSample {
+  x: number; // 0..1 of the tab/viewport width
+  y: number; // 0..1 of the tab/viewport height
+  t: number; // seconds since recording start
+  click: boolean;
+}
+
 export interface ProjectAssets {
   frames: FrameCapture[];
 }
@@ -76,6 +83,7 @@ export interface Project {
   sfx: SfxEvent[];
   captions: CaptionSegment[];
   assets: ProjectAssets;
+  cursorTrack?: CursorSample[];
 }
 
 export type StudioStep = 'record' | 'edit' | 'captions' | 'export' | 'models';
@@ -93,6 +101,10 @@ export interface ExportSettings {
   includeSfx: boolean;
   music: 'none' | 'colombo-nights' | 'tropical-drift' | 'rising-waves';
   musicGain: number;
+  background: 'blur' | 'sunset' | 'ocean' | 'studio' | 'light' | 'black';
+  videoPadding: number;   // 0..0.18 fraction shrunk from the frame edges
+  cornerRadius: number;   // 0..0.09 fraction of the content width
+  shadow: number;         // 0..1 strength of the drop shadow under the frame
 }
 
 export interface AppSettings {

@@ -33,6 +33,15 @@ function formatBytes(bytes: number) {
   return `${(bytes / 1024).toFixed(0)} KB`;
 }
 
+const COMPOSITION_BACKGROUNDS: { id: ExportSettings['background']; label: string; css: string }[] = [
+  { id: 'blur', label: 'Blur', css: 'linear-gradient(135deg,#3a3a44,#17171d)' },
+  { id: 'sunset', label: 'Sunset', css: 'linear-gradient(135deg,#ff9966,#ff5e62 45%,#8e2de2)' },
+  { id: 'ocean', label: 'Ocean', css: 'linear-gradient(135deg,#43c6ac,#191654)' },
+  { id: 'studio', label: 'Studio', css: 'radial-gradient(circle at 50% 40%, #2b2b33, #0b0b10)' },
+  { id: 'light', label: 'Paper', css: 'linear-gradient(180deg,#f5f3ee,#d9d5cb)' },
+  { id: 'black', label: 'Black', css: '#050507' },
+];
+
 export default function ExportView() {
   const { state, setExportSettings, toast, setStep } = useStudio();
   const { project, exportSettings, settings: appSettings } = state;
@@ -257,6 +266,46 @@ export default function ExportView() {
             </label>
           )}
           <p className="faint" style={{ fontSize: 10, marginTop: 7 }}>Procedural tracks — synthesized live, no downloads, mixed under your voice. Preview plays 10 s.</p>
+        </div>
+
+
+        {/* Composition — padding / corners / shadow / backdrop */}
+        <div className="panel" style={{ marginTop: 10, padding: 12, background: 'var(--panel-2)' }}>
+          <div className="h2" style={{ fontSize: 11 }}><Clapperboard size={12} style={{ verticalAlign: -1 }} /> Composition</div>
+          <p className="faint" style={{ fontSize: 10, marginTop: 5 }}>Pad the frame, round the corners, add a studio backdrop — the “almost too clean to be a screen recording” look.</p>
+          <div style={{ display: 'flex', gap: 6, marginTop: 9, flexWrap: 'wrap' }}>
+            {COMPOSITION_BACKGROUNDS.map((bg) => (
+              <button
+                key={bg.id}
+                className={`comp-swatch ${exportSettings.background === bg.id ? 'active' : ''}`}
+                style={{ background: bg.css }}
+                onClick={() => setExportSettings({ background: bg.id })}
+                title={bg.label}
+                aria-label={`Backdrop ${bg.label}`}
+              >
+                <span>{bg.label}</span>
+              </button>
+            ))}
+          </div>
+          {([
+            { key: 'videoPadding', label: 'Padding', max: 0.18, fmt: (v: number) => `${Math.round(v * 100)}%` },
+            { key: 'cornerRadius', label: 'Corners', max: 0.09, fmt: (v: number) => `${Math.round(v * 100)}%` },
+            { key: 'shadow', label: 'Shadow', max: 1, fmt: (v: number) => `${Math.round(v * 100)}%` },
+          ] as const).map((row) => (
+            <label key={row.key} style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 9, fontSize: 11 }} className="dim">
+              <span style={{ width: 58 }}>{row.label}</span>
+              <input
+                type="range"
+                min={0}
+                max={row.max}
+                step={row.max > 0.5 ? 0.02 : 0.005}
+                value={exportSettings[row.key]}
+                onChange={(e) => setExportSettings({ [row.key]: Number(e.target.value) } as Partial<ExportSettings>)}
+                style={{ flex: 1 }}
+              />
+              <span style={{ fontVariantNumeric: 'tabular-nums', width: 38, textAlign: 'right' }}>{row.fmt(exportSettings[row.key])}</span>
+            </label>
+          ))}
         </div>
 
         {/* Progress / result */}

@@ -18,7 +18,7 @@ import type {
 } from '../types';
 import { emptyProject, splitClipAt, deleteClipRipple, trimClip, repackClips, projectDuration, clipDuration } from '../lib/timeline/project';
 import { buildSurpriseEdit } from '../lib/timeline/surprise';
-import { generateAutoZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
+import { generateAutoZooms, generateClickZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { uid } from '../lib/captions/srt';
 
 export interface Toast {
@@ -69,6 +69,10 @@ const defaultExport: ExportSettings = {
   includeSfx: true,
   music: 'none' as const,
   musicGain: 0.3,
+  background: 'blur' as const,
+  videoPadding: 0.05,
+  cornerRadius: 0.032,
+  shadow: 0.5,
 };
 
 const initialState: StudioState = {
@@ -88,7 +92,7 @@ const initialState: StudioState = {
 
 type Action =
   | { type: 'step'; step: StudioStep }
-  | { type: 'loadSource'; name: string; url: string; duration: number; frames?: Project['assets']['frames'] }
+  | { type: 'loadSource'; name: string; url: string; duration: number; frames?: Project['assets']['frames']; cursorTrack?: Project['cursorTrack'] }
   | { type: 'mutate'; fn: (p: Project) => Project; recordHistory?: boolean }
   | { type: 'selectClip'; id: string | null }
   | { type: 'undo' }
@@ -131,6 +135,7 @@ function reducer(state: StudioState, action: Action): StudioState {
         duration: action.duration,
         clips: [sourceClip],
         assets: { frames: action.frames ?? [] },
+        cursorTrack: action.cursorTrack,
       };
       return {
         ...state,
@@ -192,7 +197,7 @@ export interface StudioContextValue {
   setStep: (s: StudioStep) => void;
   toast: (kind: Toast['kind'], message: string) => void;
   dismissToast: (id: string) => void;
-  loadSource: (name: string, url: string, duration: number, frames?: Project['assets']['frames']) => void;
+  loadSource: (name: string, url: string, duration: number, frames?: Project['assets']['frames'], cursorTrack?: Project['cursorTrack']) => void;
   setProjectName: (name: string) => void;
   mutateProject: (fn: (p: Project) => Project, recordHistory?: boolean) => void;
   replaceProject: (p: Project, recordHistory?: boolean) => void;
@@ -214,6 +219,7 @@ export interface StudioContextValue {
   surpriseMe: (advance: boolean) => void;
   generateZooms: (intensity: ZoomIntensity) => void;
   clearAutoZooms: () => void;
+  addClickZooms: () => void;
   importBlob: React.MutableRefObject<Blob | null>;
 }
 
@@ -227,8 +233,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const dismissToast = useCallback((id: string) => dispatch({ type: 'dismissToast', id }), []);
   const setStep = useCallback((step: StudioStep) => dispatch({ type: 'step', step }), []);
   const loadSource = useCallback(
-    (name: string, url: string, duration: number, frames?: Project['assets']['frames']) =>
-      dispatch({ type: 'loadSource', name, url, duration, frames }),
+    (name: string, url: string, duration: number, frames?: Project['assets']['frames'], cursorTrack?: Project['cursorTrack']) =>
+      dispatch({ type: 'loadSource', name, url, duration, frames, cursorTrack }),
     [],
   );
   const mutateProject = useCallback(
@@ -355,6 +361,19 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   const clearAutoZooms = useCallback(() => mutateProject((p) => ({ ...p, zooms: [] })), [mutateProject]);
 
+  const addClickZooms = useCallback(
+    () =>
+      mutateProject((p) => {
+        if (!p.cursorTrack?.length) return p;
+        const clickZooms = generateClickZooms(p.cursorTrack, p.duration);
+        if (!clickZooms.length) return p;
+        // Replace any previous click-zooms, keep speech zooms.
+        const kept = p.zooms.filter((z) => !z.id.startsWith('clickzoom-'));
+        return { ...p, zooms: [...kept, ...clickZooms].sort((a, b) => a.time - b.time) };
+      }),
+    [mutateProject],
+  );
+
   const value = useMemo<StudioContextValue>(
     () => ({
       state,
@@ -383,6 +402,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       surpriseMe,
       generateZooms,
       clearAutoZooms,
+      addClickZooms,
       importBlob,
     }),
     [state, setStep, toast, dismissToast, loadSource, setProjectName, mutateProject, replaceProject, splitAtTime, deleteClip, trimClipAction, selectClip, undo, redo, setSettings, setExportSettings, setCaptions, updateWord, applyStyleToAll, applyStyleToSegment, buildSecondaryLayer, setLayerStyle, removeSegment, surpriseMe, generateZooms, clearAutoZooms],

@@ -4,7 +4,7 @@
 
 import { getPersonMask } from './segmenter';
 import { uid } from '../captions/srt';
-import type { FrameCapture } from '../../types';
+import type { CursorSample, FrameCapture } from '../../types';
 
 export interface RecordingResult {
   blob: Blob;
@@ -13,6 +13,7 @@ export interface RecordingResult {
   width: number;
   height: number;
   frames: FrameCapture[];
+  cursorTrack: CursorSample[];
 }
 
 export interface RecorderCallbacks {
@@ -160,6 +161,7 @@ export class ScreenRecorder {
     this.recorder.start(250);
 
     this.startedAt = performance.now();
+    this.startCursorTracking();
     this.lastAutoCapture = 0;
     this.activityScore = 0;
     this.prevSample = null;
@@ -248,6 +250,38 @@ export class ScreenRecorder {
   }
 
   private cachedMask: { data: Uint8Array; width: number; height: number } | null = null;
+  private cursorTrack: CursorSample[] = [];
+  private lastMoveAt = 0;
+  private onPointerMove = (e: PointerEvent) => {
+    const now = performance.now();
+    if (now - this.lastMoveAt < 40) return; // ~25 Hz is plenty for zoom targeting
+    this.lastMoveAt = now;
+    this.cursorTrack.push(this.sample(e.clientX, e.clientY, false));
+  };
+  private onPointerDown = (e: PointerEvent) => {
+    this.cursorTrack.push(this.sample(e.clientX, e.clientY, true));
+  };
+  private sample(clientX: number, clientY: number, click: boolean): CursorSample {
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    return {
+      x: Math.min(1, Math.max(0, clientX / w)),
+      y: Math.min(1, Math.max(0, clientY / h)),
+      t: (performance.now() - this.startedAt) / 1000,
+      click,
+    };
+  }
+  private startCursorTracking() {
+    this.cursorTrack = [];
+    this.lastMoveAt = 0;
+    window.addEventListener('pointermove', this.onPointerMove, { passive: true });
+    window.addEventListener('pointerdown', this.onPointerDown, { passive: true });
+  }
+  private stopCursorTracking(): CursorSample[] {
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerdown', this.onPointerDown);
+    return this.cursorTrack;
+  }
 
   private trackActivity() {
     if (!this.canvas || !this.canvasCtx) return;
@@ -331,6 +365,7 @@ export class ScreenRecorder {
 
   async stop(): Promise<RecordingResult | null> {
     cancelAnimationFrame(this.rafId);
+    const cursorTrack = this.stopCursorTracking();
     const recorder = this.recorder;
     if (!recorder || recorder.state === 'inactive') return null;
 
@@ -358,6 +393,7 @@ export class ScreenRecorder {
       width: this.canvas?.width ?? 1920,
       height: this.canvas?.height ?? 1080,
       frames: this.loopFrames,
+      cursorTrack,
     };
   }
 }

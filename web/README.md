@@ -25,9 +25,12 @@ npm run smoke        # pure-logic smoke tests (styles, SRT, Sinhala, zooms, Surp
 - Multi-clip timeline on one sequence: **ripple cuts, drag to move, edge-trim, split at playhead, ripple delete**, snap, 50-step **undo/redo**.
 - **Speech-following auto zoom** — zoom keyframes land on the words that matter (numbers, brands, ALLCAPS, longest/emphasized words), eased in/out, three intensities (1.18× / 1.32× / 1.5×). Follows Whisper word timestamps, so zooms *flow with speech*.
 - **Zoom transitions** (Fade / Slide / Zoom / Wipe / Blur / Flash) applied at clip boundaries, previewed live.
+- **Click zooms** — the recorder tracks your pointer and clicks (~25 Hz, negligible overhead); one button turns every click into an eased 1.55× hold zoom. Screen-Studio-style, but in the browser.
+- **Composition engine** — optional padding, rounded corners, drop shadow and studio backdrops (Sunset, Ocean, Studio, Paper, Black) baked into export — the launch-video look, no compositor app needed.
 - **Sound effects** — 12 synthesized broadcast SFX (whoosh, pop, shutter, ding, riser, sub-drop, keyboard burst…) mixed into exports via Web Audio, no asset downloads.
 - **Scene detection** — samples the source at 2 fps and flags cuts (8×8 luma grid), auto-captures frames at every cut.
 - **Surprise Me** — one-click complete auto edit: beat cuts, caption style, speech-synced zooms, transitions, SFX — plus **“Try Another”** to cycle eight curated combos (Gold Rush, Island Premiere, Neon Night Drive, Clean Broadcast, Chrome Impact, Karaoke King, Monsoon Minimal, Duet Split).
+- **Background music** — three procedural backing tracks (Colombo Nights lo-fi, Tropical Drift island skank, Rising Waves EDM) synthesized offline at export time and mixed under your voice — no audio downloads, ever.
 
 ### 💬 AI Captions — Sinhala-first
 - **Word-by-word captions** with millisecond timings, powered locally in your browser by **Whisper** (WebGPU → WASM fallback, quantized):
