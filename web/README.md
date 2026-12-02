@@ -19,6 +19,7 @@ npm run smoke        # pure-logic smoke tests (styles, SRT, Sinhala, zooms, Surp
 ### 🔴 Record — professional capture
 - Record **screen / window / browser tab** with system audio + microphone + circular **webcam bubble** (gold ring), composited live on a canvas.
 - **Auto frame capture** — activity-driven sampling saves key frames automatically while you record (also manual “Capture frame now”).
+- **On-screen annotations while recording** — pen, highlighter, arrow, rectangle and eraser with five colors and three stroke sizes; strokes composite into the recording itself (floating toolbar, click-through when off).
 - Screen-reader–friendly start/stop, live input-level meter, works entirely in-browser (`getDisplayMedia` + `MediaRecorder`), recordings never leave your machine.
 
 ### ✂️ Edit — pro timeline

@@ -16,6 +16,21 @@ export interface RecordingResult {
   cursorTrack: CursorSample[];
 }
 
+export interface AnnotationPoint {
+  x: number; // 0..1 of composite width
+  y: number; // 0..1 of composite height
+}
+
+export type AnnotationTool = 'pen' | 'highlighter' | 'arrow' | 'rect';
+
+export interface AnnotationStroke {
+  id: string;
+  tool: AnnotationTool;
+  color: string;
+  size: number; // stroke width in composite pixels
+  points: AnnotationPoint[];
+}
+
 export interface RecorderCallbacks {
   onAutoFrame?: (frame: FrameCapture) => void;
   onLevel?: (level: number) => void; // 0..1 mic/system level for the meter UI
@@ -243,10 +258,82 @@ export class ScreenRecorder {
         ctx.restore();
       }
 
+      this.drawAnnotations(ctx, width, height);
       this.trackActivity();
       this.maybeAutoCapture();
     };
     draw();
+  }
+
+  /** Annotation strokes drawn during recording — persisted into the composite every frame. */
+  public readonly annotations: AnnotationStroke[] = [];
+
+  addAnnotationStroke(stroke: AnnotationStroke) {
+    this.annotations.push(stroke);
+  }
+
+  clearAnnotations() {
+    this.annotations.length = 0;
+  }
+
+  /** Delete any stroke whose points pass within `radiusNorm` of (nx, ny). Returns how many were removed. */
+  eraseAt(nx: number, ny: number, radiusNorm = 0.035): number {
+    const before = this.annotations.length;
+    for (let i = this.annotations.length - 1; i >= 0; i--) {
+      const hit = this.annotations[i].points.some(
+        (pt) => Math.hypot(pt.x - nx, pt.y - ny) <= radiusNorm,
+      );
+      if (hit) this.annotations.splice(i, 1);
+    }
+    return before - this.annotations.length;
+  }
+
+  private drawAnnotations(ctx: CanvasRenderingContext2D, width: number, height: number) {
+    if (!this.annotations.length) return;
+    for (const stroke of this.annotations) {
+      const pts = stroke.points;
+      if (pts.length < 2) continue;
+      ctx.save();
+      ctx.strokeStyle = stroke.color;
+      ctx.lineWidth = stroke.size;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      if (stroke.tool === 'highlighter') {
+        ctx.globalAlpha = 0.38;
+      }
+      ctx.beginPath();
+      if (stroke.tool === 'arrow') {
+        const a = pts[0];
+        const b = pts[pts.length - 1];
+        const ax = a.x * width, ay = a.y * height, bx = b.x * width, by = b.y * height;
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+        // Arrowhead
+        const angle = Math.atan2(by - ay, bx - ax);
+        const headLen = Math.max(18, stroke.size * 3.2);
+        const spread = Math.PI / 6.5;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx - headLen * Math.cos(angle - spread), by - headLen * Math.sin(angle - spread));
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx - headLen * Math.cos(angle + spread), by - headLen * Math.sin(angle + spread));
+        ctx.stroke();
+      } else if (stroke.tool === 'rect') {
+        const xs = pts.map((p) => p.x * width);
+        const ys = pts.map((p) => p.y * height);
+        const x0 = Math.min(...xs), x1 = Math.max(...xs);
+        const y0 = Math.min(...ys), y1 = Math.max(...ys);
+        ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+      } else {
+        ctx.moveTo(pts[0].x * width, pts[0].y * height);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x * width, pts[i].y * height);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 
   private cachedMask: { data: Uint8Array; width: number; height: number } | null = null;

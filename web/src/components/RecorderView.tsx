@@ -12,9 +12,16 @@ import {
   MonitorPlay,
   Captions as CaptionsIcon,
   Wand2,
+  PenLine,
+  Pencil,
+  Highlighter,
+  ArrowUpRight,
+  SquareDashed,
+  Eraser,
+  Trash2,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
-import { ScreenRecorder, importMediaFile } from '../lib/recorder/recorder';
+import { ScreenRecorder, importMediaFile, type AnnotationStroke, type AnnotationTool } from '../lib/recorder/recorder';
 import type { FrameCapture } from '../types';
 
 function formatClock(sec: number) {
@@ -36,6 +43,16 @@ export default function RecorderView() {
   const [webcamBlur, setWebcamBlur] = useState(settings.blurBackground);
   const [frames, setFrames] = useState<FrameCapture[]>([]);
   const [starting, setStarting] = useState(false);
+  const [annotateOn, setAnnotateOn] = useState(false);
+  const [annoTool, setAnnoTool] = useState<AnnotationTool | 'eraser'>('pen');
+  const [annoColor, setAnnoColor] = useState('#f5c518');
+  const [annoSize, setAnnoSize] = useState(9);
+  const [aspect, setAspect] = useState<number | null>(null);
+  const [boxSize, setBoxSize] = useState<{ width: number; height: number } | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLCanvasElement>(null);
+  const currentStroke = useRef<AnnotationStroke | null>(null);
+  const erasing = useRef(false);
 
   const recorderRef = useRef<ScreenRecorder | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -55,12 +72,41 @@ export default function RecorderView() {
         if (target.height !== recorderCanvas.height) target.height = recorderCanvas.height;
         const ctx = target.getContext('2d')!;
         ctx.drawImage(recorderCanvas, 0, 0);
+        const overlay = overlayRef.current;
+        if (overlay && overlay.width !== recorderCanvas.width) {
+          overlay.width = recorderCanvas.width;
+          overlay.height = recorderCanvas.height;
+        }
       }
     };
     draw();
   }, []);
 
   useEffect(() => () => cancelAnimationFrame(previewRaf.current), []);
+
+  // Compute the contain-fit box (in px) for the composite aspect inside the stage.
+  useEffect(() => {
+    if (!recording || !aspect) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    const compute = () => {
+      const rect = stage.getBoundingClientRect();
+      const pad = 14;
+      const availW = Math.max(64, rect.width - pad);
+      const availH = Math.max(64, rect.height - pad);
+      let width = availW;
+      let height = width / aspect;
+      if (height > availH) {
+        height = availH;
+        width = height * aspect;
+      }
+      setBoxSize({ width: Math.floor(width), height: Math.floor(height) });
+    };
+    compute();
+    const observer = new ResizeObserver(compute);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [recording, aspect]);
 
   useEffect(() => {
     if (!recording) return;
@@ -84,6 +130,8 @@ export default function RecorderView() {
           },
         },
       );
+      const dims = recorder.getCanvas();
+      if (dims) setAspect(dims.height ? dims.width / dims.height : null);
       mirrorLoop();
       setRecording(true);
       setElapsed(0);
@@ -106,7 +154,9 @@ export default function RecorderView() {
     recorderRef.current = null;
     cancelAnimationFrame(previewRaf.current);
     setRecording(false);
+    setAnnotateOn(false);
     setLevel(0);
+    setAspect(null);
     if (!result) {
       toast('warn', 'Recording was empty');
       return;
@@ -128,6 +178,113 @@ export default function RecorderView() {
     }
   };
 
+  // ── Annotation overlay (pen / highlighter / arrow / rect / eraser) ───────
+  const overlayPos = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const el = overlayRef.current!;
+    const rect = el.getBoundingClientRect();
+    return {
+      x: Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width))),
+      y: Math.min(1, Math.max(0, (e.clientY - rect.top) / Math.max(1, rect.height))),
+    };
+  };
+
+  const redrawOverlay = () => {
+    const el = overlayRef.current;
+    if (!el) return;
+    const ctx = el.getContext('2d')!;
+    ctx.clearRect(0, 0, el.width, el.height);
+    const stroke = currentStroke.current;
+    if (!stroke || stroke.points.length < 1) return;
+    ctx.save();
+    ctx.strokeStyle = stroke.color;
+    ctx.lineWidth = stroke.size;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    if (stroke.tool === 'highlighter') ctx.globalAlpha = 0.38;
+    const pts = stroke.points;
+    if (stroke.tool === 'arrow') {
+      const a = pts[0], b = pts[pts.length - 1];
+      ctx.beginPath();
+      ctx.moveTo(a.x * el.width, a.y * el.height);
+      ctx.lineTo(b.x * el.width, b.y * el.height);
+      ctx.stroke();
+      const angle = Math.atan2((b.y - a.y) * el.height, (b.x - a.x) * el.width);
+      const headLen = Math.max(18, stroke.size * 3.2);
+      const spread = Math.PI / 6.5;
+      const bx = b.x * el.width, by = b.y * el.height;
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx - headLen * Math.cos(angle - spread), by - headLen * Math.sin(angle - spread));
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx - headLen * Math.cos(angle + spread), by - headLen * Math.sin(angle + spread));
+      ctx.stroke();
+    } else if (stroke.tool === 'rect') {
+      const xs = pts.map((p) => p.x * el.width);
+      const ys = pts.map((p) => p.y * el.height);
+      ctx.strokeRect(Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x * el.width, pts[0].y * el.height);
+      for (const p of pts.slice(1)) ctx.lineTo(p.x * el.width, p.y * el.height);
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
+  const onOverlayDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!annotateOn) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const pos = overlayPos(e);
+    if (annoTool === 'eraser') {
+      recorderRef.current?.eraseAt(pos.x, pos.y);
+      erasing.current = true;
+      return;
+    }
+    currentStroke.current = {
+      id: `st-${Date.now().toString(36)}`,
+      tool: annoTool,
+      color: annoColor,
+      size: annoSize,
+      points: [pos],
+    };
+    redrawOverlay();
+  };
+
+  const onOverlayMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!annotateOn) return;
+    const pos = overlayPos(e);
+    if (erasing.current) {
+      recorderRef.current?.eraseAt(pos.x, pos.y);
+      return;
+    }
+    const stroke = currentStroke.current;
+    if (!stroke) return;
+    const last = stroke.points[stroke.points.length - 1];
+    if (Math.hypot(pos.x - last.x, pos.y - last.y) < 0.004) return;
+    if (stroke.tool === 'arrow' || stroke.tool === 'rect') {
+      stroke.points = [stroke.points[0], pos];
+    } else {
+      stroke.points.push(pos);
+    }
+    redrawOverlay();
+  };
+
+  const onOverlayUp = () => {
+    erasing.current = false;
+    const stroke = currentStroke.current;
+    currentStroke.current = null;
+    if (stroke && stroke.points.length >= 2) {
+      recorderRef.current?.addAnnotationStroke(stroke);
+    }
+    const el = overlayRef.current;
+    if (el) el.getContext('2d')!.clearRect(0, 0, el.width, el.height);
+  };
+
+  const clearAnnotations = () => {
+    recorderRef.current?.clearAnnotations();
+    toast('info', 'Annotations cleared');
+  };
+
   const importFile = async (file: File) => {
     const { url, durationSec, name } = await importMediaFile(file);
     importBlob.current = file;
@@ -138,10 +295,61 @@ export default function RecorderView() {
   return (
     <div className="record-layout">
       {/* ── Stage ── */}
-      <div className="record-stage">
+      <div className="record-stage" ref={stageRef}>
         {recording ? (
           <>
-            <canvas ref={previewCanvasRef} aria-label="Live screen preview" />
+            <div
+              className="preview-frame"
+              style={boxSize ? { width: boxSize.width, height: boxSize.height } : aspect ? { aspectRatio: String(aspect), width: '100%' } : undefined}
+            >
+              <canvas ref={previewCanvasRef} aria-label="Live screen preview" />
+              <canvas
+                ref={overlayRef}
+                className="annotation-overlay"
+                style={{ pointerEvents: annotateOn ? 'auto' : 'none' }}
+                onPointerDown={onOverlayDown}
+                onPointerMove={onOverlayMove}
+                onPointerUp={onOverlayUp}
+                onPointerCancel={onOverlayUp}
+                aria-hidden={!annotateOn}
+              />
+              {/* Annotation toolbar */}
+              <div className="annotation-toolbar" role="toolbar" aria-label="Annotate the screen">
+                <button className="anno-btn" data-active={annotateOn} onClick={() => setAnnotateOn((v) => !v)} title={annotateOn ? 'Annotation on — click to disable' : 'Enable annotations (draw on the recording)'} aria-pressed={annotateOn}>
+                  <PenLine size={16} />
+                </button>
+                {annotateOn && (
+                  <>
+                    {([
+                      { id: 'pen', icon: <Pencil size={15} />, label: 'Pen' },
+                      { id: 'highlighter', icon: <Highlighter size={15} />, label: 'Highlighter' },
+                      { id: 'arrow', icon: <ArrowUpRight size={15} />, label: 'Arrow' },
+                      { id: 'rect', icon: <SquareDashed size={15} />, label: 'Rectangle' },
+                      { id: 'eraser', icon: <Eraser size={15} />, label: 'Eraser' },
+                    ] as const).map((t) => (
+                      <button key={t.id} className="anno-btn" data-active={annoTool === t.id} onClick={() => setAnnoTool(t.id as AnnotationTool | 'eraser')} title={t.label} aria-pressed={annoTool === t.id}>
+                        {t.icon}
+                      </button>
+                    ))}
+                    <div className="anno-colors">
+                      {['#f5c518', '#ff4b4b', '#3ddc84', '#5aa9ff', '#ffffff'].map((c) => (
+                        <button key={c} className="anno-color" data-active={annoColor === c} style={{ background: c }} onClick={() => setAnnoColor(c)} aria-label={`Color ${c}`} />
+                      ))}
+                    </div>
+                    <div className="anno-sizes">
+                      {[5, 9, 15].map((size) => (
+                        <button key={size} className="anno-size" data-active={annoSize === size} onClick={() => setAnnoSize(size)} aria-label={`Stroke ${size}px`}>
+                          <span style={{ width: size + 3, height: size + 3 }} />
+                        </button>
+                      ))}
+                    </div>
+                    <button className="anno-btn" onClick={clearAnnotations} title="Clear all annotations">
+                      <Trash2 size={15} />
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
             <div className="rec-badge">
               <span className="rec-dot" />
               REC&nbsp;{formatClock(elapsed)}
