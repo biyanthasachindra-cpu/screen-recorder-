@@ -1,7 +1,7 @@
 // Timeline project model operations: splitting, ripple delete, trimming,
 // clip insertion. All operations are pure functions over the project.
 
-import type { ClipTransition, Project, VideoClip, ZoomKeyframe } from '../../types';
+import type { ClipTransition, CropRect, Project, VideoClip, ZoomKeyframe } from '../../types';
 import { uid } from '../captions/srt';
 
 export function emptyProject(name = 'Untitled Project'): Project {
@@ -140,6 +140,164 @@ export function clipAtTime(clips: VideoClip[], t: number): { clip: VideoClip | n
 
 export function sourceTimeForTimeline(clip: VideoClip, t: number): number {
   return clip.sourceStart + (t - clip.timelineStart);
+}
+
+// Playback-aware source lookup. Freeze clips render a single still; reverse
+// clips play the trimmed window backwards. All editing math still operates on
+// the linear window (sourceStart..sourceEnd).
+export function sourceTimeForClip(clip: VideoClip, t: number): number {
+  if (clip.freezeAt != null) return clip.freezeAt;
+  if (clip.reverse) return clip.sourceEnd - (t - clip.timelineStart);
+  return clip.sourceStart + (t - clip.timelineStart);
+}
+
+function mutateClipById(
+  project: Project,
+  clipId: string,
+  fn: (clip: VideoClip) => VideoClip,
+): Project {
+  const clips = project.clips.map((c) => (c.id === clipId ? fn(c) : c));
+  return { ...project, clips, duration: projectDuration(clips) };
+}
+
+export function toggleReverseClip(project: Project, clipId: string): Project {
+  return mutateClipById(project, clipId, (c) => {
+    const next = { ...c, reverse: !c.reverse };
+    if (next.reverse) delete next.freezeAt; // a still cannot play backwards
+    return next;
+  });
+}
+
+export function toggleFlipClip(project: Project, clipId: string, axis: 'h' | 'v'): Project {
+  return mutateClipById(project, clipId, (c) => (axis === 'h' ? { ...c, flipH: !c.flipH } : { ...c, flipV: !c.flipV }));
+}
+
+export function rotateClip(project: Project, clipId: string, quarterTurns: 1 | 2 | 3 | 4): Project {
+  const order: Array<0 | 90 | 180 | 270> = [0, 90, 180, 270];
+  return mutateClipById(project, clipId, (c) => {
+    const idx = order.indexOf(c.rotation ?? 0);
+    const nextIdx = (((idx + quarterTurns) % 4) + 4) % 4;
+    return { ...c, rotation: order[nextIdx] };
+  });
+}
+
+export function setClipCrop(project: Project, clipId: string, crop: CropRect | null): Project {
+  if (crop) {
+    const clamp01 = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+    const width = clamp01(crop.width, 0.05, 1);
+    const height = clamp01(crop.height, 0.05, 1);
+    const x = clamp01(crop.x, 0, 1 - width);
+    const y = clamp01(crop.y, 0, 1 - height);
+    crop = { x, y, width, height };
+  }
+  return mutateClipById(project, clipId, (c) => ({ ...c, crop }));
+}
+
+// Insert a still frame at the playhead: split the clip around a freeze
+// window of `dur` seconds and mark the middle segment as frozen.
+export function insertFreezeFrame(
+  project: Project,
+  clipId: string,
+  t: number,
+  dur = 2,
+): { project: Project; inserted: boolean } {
+  const target = project.clips.find((c) => c.id === clipId);
+  if (!target) return { project, inserted: false };
+  const clipStart = target.timelineStart;
+  const clipEnd = target.timelineStart + clipDuration(target);
+  if (t <= clipStart + 0.05 || t >= clipEnd - 0.05) return { project, inserted: false };
+  const freezeEnd = Math.min(clipEnd, t + Math.max(0.2, dur));
+  if (freezeEnd <= t + 0.05) return { project, inserted: false };
+
+  const splitAt = (p: Project, clipIdToSplit: string, at: number): Project => splitClipAt(p, clipIdToSplit, at);
+  let next = splitAt(project, clipId, t);
+  // After the first split, find the clip that now starts at t (the right half)
+  const rightClip = next.clips.find((c) => Math.abs(c.timelineStart - t) < 0.02);
+  if (!rightClip) return { project, inserted: false };
+  next = splitAt(next, rightClip.id, freezeEnd);
+  const freezeClip = next.clips.find((c) => Math.abs(c.timelineStart - t) < 0.02);
+  if (!freezeClip) return { project, inserted: false };
+  const freezeSource = target.sourceStart + (t - target.timelineStart);
+  const clips = next.clips.map((c) =>
+    c.id === freezeClip.id
+      ? { ...c, freezeAt: freezeSource, name: `${c.name} · Freeze`.slice(0, 40) }
+      : c,
+  );
+  return { project: { ...next, clips }, inserted: true };
+}
+
+// Timeline-split: keep only the part of the selected clip after (or before)
+// the playhead. Works on the linear window, so reverse/freeze clips edit sanely.
+export function deleteClipBeforePlayhead(project: Project, clipId: string, t: number): Project {
+  const clip = project.clips.find((c) => c.id === clipId);
+  if (!clip) return project;
+  const d = t - clip.timelineStart;
+  if (d <= 0.02) return project;
+  if (clipDuration(clip) - d <= 0.05) {
+    return deleteClipRipple(project, clipId);
+  }
+  const newStart = clip.sourceStart + d;
+  const clips = repackClips(
+    project.clips.map((c) => (c.id === clipId ? { ...c, sourceStart: newStart } : c)),
+  );
+  return { ...project, clips, duration: projectDuration(clips) };
+}
+
+export function deleteClipAfterPlayhead(project: Project, clipId: string, t: number): Project {
+  const clip = project.clips.find((c) => c.id === clipId);
+  if (!clip) return project;
+  const d = t - clip.timelineStart;
+  const dur = clipDuration(clip);
+  if (d >= dur - 0.02) return project;
+  if (d <= 0.05) {
+    return deleteClipRipple(project, clipId);
+  }
+  const clips = repackClips(
+    project.clips.map((c) => (c.id === clipId ? { ...c, sourceEnd: clip.sourceStart + Math.max(0.05, d) } : c)),
+  );
+  return { ...project, clips, duration: projectDuration(clips) };
+}
+
+// Markers — lightweight navigation aids on the timeline.
+export function addMarker(project: Project, t: number): Project {
+  const markers = [...(project.markers ?? []), Math.round(t * 1000) / 1000].sort((a, b) => a - b);
+  return { ...project, markers };
+}
+
+export function removeMarkerAt(project: Project, index: number): Project {
+  const markers = [...(project.markers ?? [])];
+  if (index < 0 || index >= markers.length) return project;
+  markers.splice(index, 1);
+  return { ...project, markers };
+}
+
+// Parse a user-typed timecode: "75", "75.5", "1:15", "01:15.5".
+export function parseTimecode(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const parts = s.split(':');
+  try {
+    if (parts.length === 1) {
+      const v = Number(parts[0]);
+      return Number.isFinite(v) && v >= 0 ? v : null;
+    }
+    if (parts.length === 2) {
+      const m = Number(parts[0]);
+      const sec = Number(parts[1]);
+      if (!Number.isFinite(m) || !Number.isFinite(sec) || m < 0 || sec < 0 || sec >= 60) return null;
+      return m * 60 + sec;
+    }
+    if (parts.length === 3) {
+      const h = Number(parts[0]);
+      const m = Number(parts[1]);
+      const sec = Number(parts[2]);
+      if (![h, m, sec].every((v) => Number.isFinite(v) && v >= 0) || m >= 60 || sec >= 60) return null;
+      return h * 3600 + m * 60 + sec;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 export function transitionAt(transitions: ClipTransition[], boundaryClipId: string): ClipTransition | undefined {

@@ -18,10 +18,19 @@ import {
   FolderOpen,
   Film,
   Camera,
+  RotateCw,
+  FlipHorizontal2,
+  FlipVertical2,
+  Crop,
+  Snowflake,
+  Rewind,
+  Flag,
+  ArrowLeftToLine,
+  ArrowRightToLine,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
-import { clipAtTime, clipDuration, sourceTimeForTimeline, moveClip } from '../lib/timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt } from '../lib/timeline/project';
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
 import { SFX_LIBRARY, getSharedAudioContext, playSfx, type SfxName } from '../lib/audio/sfx';
@@ -75,15 +84,95 @@ export default function EditorView() {
   const tRef = useRef(0);
   const [playing, setPlaying] = useState(false);
   const [containerWidth, setContainerWidth] = useState(1100);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 960, h: 540 });
+  const [srcSize, setSrcSize] = useState<{ w: number; h: number } | null>(null);
+  const [tcValue, setTcValue] = useState('');
+  const stageRef = useRef<HTMLDivElement>(null);
   const [analysing, setAnalysing] = useState(false);
   const [transitionTarget, setTransitionTarget] = useState<'selected' | 'all'>('all');
   const [transitionKind, setTransitionKind] = useState<TransitionKind>('fade');
   const [transitionDur, setTransitionDur] = useState(0.5);
   const rafRef = useRef(0);
+  const lastTsRef = useRef(0);
   const dragState = useRef<{ mode: 'move' | 'trim-left' | 'trim-right'; clipId: string; startX: number; origin: number; moved: boolean } | null>(null);
   const clipIndexRef = useRef(0);
 
+  const selectedClip = selectedClipId ? project.clips.find((c) => c.id === selectedClipId) ?? null : null;
+  const markers = project.markers ?? [];
+
+  const handleInsertFreeze = () => {
+    if (!selectedClip) {
+      toast('warn', 'Select a clip first');
+      return;
+    }
+    mutateProject((p) => {
+      const res = insertFreezeFrame(p, selectedClip.id, tRef.current, 2);
+      toast(res.inserted ? 'success' : 'warn', res.inserted ? 'Inserted 2s freeze frame at playhead' : 'Playhead must sit inside the selected clip');
+      return res.project;
+    });
+  };
+  const handleRotate = () => {
+    if (!selectedClip) return;
+    mutateProject((p) => rotateClip(p, selectedClip.id, 1));
+  };
+  const handleFlip = (axis: 'h' | 'v') => {
+    if (!selectedClip) return;
+    mutateProject((p) => toggleFlipClip(p, selectedClip.id, axis));
+  };
+  const handleReverse = () => {
+    if (!selectedClip) return;
+    mutateProject((p) => toggleReverseClip(p, selectedClip.id));
+    toast('success', selectedClip.reverse ? 'Reverse removed' : 'Clip will play backwards (audio muted)');
+  };
+  const handleCropReset = () => {
+    if (!selectedClip) return;
+    mutateProject((p) => setClipCrop(p, selectedClip.id, null));
+  };
+  const handleCropChange = (key: 'x' | 'y' | 'width' | 'height') => (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!selectedClipId) return;
+    const v = Number(e.target.value);
+    mutateProject((p) => {
+      const cur = p.clips.find((c) => c.id === selectedClipId)?.crop ?? { x: 0, y: 0, width: 1, height: 1 };
+      return setClipCrop(p, selectedClipId, { ...cur, [key]: v });
+    });
+  };
+  const handleDeleteSide = (side: 'before' | 'after') => {
+    if (!selectedClip) {
+      toast('warn', 'Select a clip first');
+      return;
+    }
+    mutateProject((p) => (side === 'before' ? deleteClipBeforePlayhead(p, selectedClip.id, tRef.current) : deleteClipAfterPlayhead(p, selectedClip.id, tRef.current)));
+    toast('success', side === 'before' ? 'Deleted selected clip content before the playhead' : 'Deleted selected clip content after the playhead');
+  };
+  const handleTimecode = (action: 'go' | 'split') => {
+    const parsed = parseTimecode(tcValue);
+    if (parsed == null) {
+      toast('warn', 'Enter a time like 1:15 or 75.5');
+      return;
+    }
+    if (action === 'go') {
+      seek(Math.min(parsed, duration));
+      return;
+    }
+    splitAtTime(parsed);
+  };
+  const handleAddMarker = () => {
+    mutateProject((p) => addMarker(p, tRef.current));
+    toast('success', `Marker added @ ${fmtTime(tRef.current)}`);
+  };
+
   const duration = Math.max(project.duration, 1);
+
+  // Measure the preview stage (used to lay out crop/rotate/flip regions)
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const update = () => setStageSize({ w: Math.max(16, el.clientWidth), h: Math.max(16, el.clientHeight) });
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [project.sourceUrl]);
 
   // Measure timeline width
   useLayoutEffect(() => {
@@ -105,10 +194,11 @@ export default function EditorView() {
       const clamped = Math.min(Math.max(0, time), duration);
       tRef.current = clamped;
       setT(clamped);
+      lastTsRef.current = 0;
       const { clip, index } = clipAtTime(project.clips, clamped);
       clipIndexRef.current = Math.max(0, index);
       const v = videoRef.current;
-      if (v && clip) v.currentTime = sourceTimeForTimeline(clip, clamped);
+      if (v && clip) v.currentTime = sourceTimeForClip(clip, clamped);
     },
     [duration, project.clips],
   );
@@ -123,9 +213,19 @@ export default function EditorView() {
     }
     // Start from tRef (or 0 if at end)
     if (tRef.current >= duration - 0.05) seek(0);
+    lastTsRef.current = 0;
     const { clip } = clipAtTime(project.clips, tRef.current);
-    if (clip) v.currentTime = sourceTimeForTimeline(clip, tRef.current);
-    v.play();
+    if (clip) {
+      const stepped = clip.freezeAt != null || clip.reverse;
+      v.currentTime = sourceTimeForClip(clip, tRef.current);
+      if (stepped) {
+        v.pause();
+      } else {
+        v.play();
+      }
+    } else {
+      v.play();
+    }
     setPlaying(true);
   }, [playing, duration, project.clips, seek]);
 
@@ -135,24 +235,65 @@ export default function EditorView() {
       cancelAnimationFrame(rafRef.current);
       return;
     }
+    const goToNextClip = (v: HTMLVideoElement, fromIndex: number) => {
+      const next = project.clips[fromIndex + 1];
+      if (next) {
+        tRef.current = next.timelineStart;
+        setT(next.timelineStart);
+        clipIndexRef.current = fromIndex + 1;
+        v.currentTime = sourceTimeForClip(next, next.timelineStart);
+        if (next.freezeAt == null && !next.reverse) {
+          v.play().catch(() => {});
+        } else {
+          v.pause();
+        }
+        lastTsRef.current = 0;
+      } else {
+        v.pause();
+        setPlaying(false);
+        tRef.current = duration;
+        setT(duration);
+      }
+    };
+
     const step = () => {
       const v = videoRef.current;
       if (!v) return;
+      const now = performance.now();
+      const dt = lastTsRef.current ? Math.min(0.25, (now - lastTsRef.current) / 1000) : 1 / 60;
+      lastTsRef.current = now;
       const { clip, index } = clipAtTime(project.clips, tRef.current);
       if (!clip) {
         setPlaying(false);
         return;
       }
+
+      // Freeze frames and reversed clips are stepped by wall clock — the
+      // media element cannot hold a still or play backwards on its own.
+      if (clip.freezeAt != null || clip.reverse) {
+        if (!v.paused) v.pause();
+        const clipEnd = clip.timelineStart + clipDuration(clip);
+        const newT = Math.min(tRef.current + dt, duration);
+        tRef.current = newT;
+        setT(newT);
+        v.currentTime = Math.max(clip.sourceStart, sourceTimeForClip(clip, Math.min(newT, clipEnd)));
+        if (newT >= clipEnd - 0.001) {
+          goToNextClip(v, index);
+          if (tRef.current >= duration) return;
+        }
+        rafRef.current = requestAnimationFrame(step);
+        return;
+      }
+
       const local = v.currentTime - clip.sourceStart;
       const newT = clip.timelineStart + local;
       tRef.current = newT;
       setT(newT);
 
-      if (v.currentTime >= clip.sourceEnd - 0.02) {
+      if (v.currentTime >= clip.sourceEnd - 0.02 || v.ended) {
         const next = project.clips[index + 1];
         if (next) {
-          v.currentTime = next.sourceStart;
-          clipIndexRef.current = index + 1;
+          goToNextClip(v, index);
         } else {
           v.pause();
           setPlaying(false);
@@ -189,6 +330,42 @@ export default function EditorView() {
       default: return undefined;
     }
   }, [activeTransition, transitionProgress]);
+
+  // Region layout for crop / rotate / flip (mirrors the export pipeline's math)
+  const region = useMemo(() => {
+    const clip = activeClip;
+    if (!clip) return null;
+    const rot = clip.rotation ?? 0;
+    const crop = clip.crop ?? null;
+    const flipH = Boolean(clip.flipH);
+    const flipV = Boolean(clip.flipV);
+    if (!crop && !rot && !flipH && !flipV) return null;
+    const srcW = srcSize?.w ?? 1920;
+    const srcH = srcSize?.h ?? 1080;
+    const rsw = crop ? Math.max(2, crop.width * srcW) : srcW;
+    const rsh = crop ? Math.max(2, crop.height * srcH) : srcH;
+    const regionAspect = rsw / rsh;
+    const sideways = rot % 180 !== 0;
+    const boxW = sideways ? stageSize.h : stageSize.w;
+    const boxH = sideways ? stageSize.w : stageSize.h;
+    let destW = boxW;
+    let destH = destW / regionAspect;
+    if (destH < boxH) {
+      destH = boxH;
+      destW = destH * regionAspect;
+    }
+    return {
+      rot, flipH, flipV,
+      innerW: boxW,
+      innerH: boxH,
+      innerLeft: (stageSize.w - boxW) / 2,
+      innerTop: (stageSize.h - boxH) / 2,
+      videoW: destW,
+      videoH: destH,
+      videoLeft: (boxW - destW) / 2,
+      videoTop: (boxH - destH) / 2,
+    };
+  }, [activeClip, srcSize, stageSize]);
 
   const wrapperTransform = useMemo(() => {
     let s = zoom.scale;
@@ -331,15 +508,29 @@ export default function EditorView() {
   return (
     <div className="editor-layout">
       {/* ── Preview ── */}
-      <div className="editor-preview-pane">
+      <div className="editor-preview-pane" ref={stageRef}>
         <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', transform: wrapperTransform, transition: playing ? 'none' : 'transform 0.35s ease' }}>
-          <video
-            ref={videoRef}
-            src={project.sourceUrl}
-            playsInline
-            onEnded={() => setPlaying(false)}
-            style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000' }}
-          />
+          {region ? (
+            <div style={{ position: 'absolute', left: region.innerLeft, top: region.innerTop, width: region.innerW, height: region.innerH, transform: region.rot ? `rotate(${region.rot}deg)` : undefined, transformOrigin: 'center' }}>
+              <video
+                ref={videoRef}
+                src={project.sourceUrl}
+                playsInline
+                onEnded={() => setPlaying(false)}
+                onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
+                style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000' }}
+              />
+            </div>
+          ) : (
+            <video
+              ref={videoRef}
+              src={project.sourceUrl}
+              playsInline
+              onEnded={() => setPlaying(false)}
+              onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
+              style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000' }}
+            />
+          )}
         </div>
         {overlayStyle && <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', ...overlayStyle }} />}
         <div style={{ position: 'absolute', top: 12, left: 12, display: 'flex', gap: 6 }}>
@@ -349,6 +540,21 @@ export default function EditorView() {
           {zoom.scale > 1.02 && (
             <span className="rec-badge" style={{ position: 'static', borderColor: 'var(--gold-border)', color: 'var(--gold)' }}>
               <ZoomIn size={12} /> {zoom.scale.toFixed(2)}×
+            </span>
+          )}
+          {activeClip?.reverse && (
+            <span className="rec-badge" style={{ position: 'static', borderColor: '#4aa3ff', color: '#7cc4ff' }}>
+              <Rewind size={12} /> REVERSED
+            </span>
+          )}
+          {activeClip?.freezeAt != null && (
+            <span className="rec-badge" style={{ position: 'static', borderColor: '#b481ff', color: '#d3a6ff' }}>
+              <Snowflake size={12} /> STILL
+            </span>
+          )}
+          {(activeClip?.rotation ?? 0) !== 0 && (
+            <span className="rec-badge" style={{ position: 'static', borderColor: '#4ade80', color: '#86efac' }}>
+              <RotateCw size={12} /> {activeClip!.rotation}°
             </span>
           )}
         </div>
@@ -490,6 +696,105 @@ export default function EditorView() {
           </p>
         </div>
 
+        {/* Clip tools — CapCut-style per-clip operations */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8 }}>Clip tools <span style={{ color: 'var(--text-faint)' }}>· selected clip</span></div>
+          <div className="effect-grid" style={{ gridTemplateColumns: 'repeat(6, 1fr)' }}>
+            <button
+              className={`effect-btn${selectedClip?.reverse ? ' active' : ''}`}
+              onClick={handleReverse}
+              disabled={!selectedClip}
+              title="Reverse the trimmed clip (video only — audio is muted)"
+            >
+              <Rewind size={15} />
+              Reverse
+            </button>
+            <button className="effect-btn" onClick={handleInsertFreeze} disabled={!selectedClip} title="Hold this frame for 2s at the playhead">
+              <Snowflake size={15} />
+              Freeze
+            </button>
+            <button className="effect-btn" onClick={handleRotate} disabled={!selectedClip} title="Rotate 90° clockwise (cycles 0/90/180/270)">
+              <RotateCw size={15} />
+              Rotate
+            </button>
+            <button
+              className={`effect-btn${selectedClip?.flipH ? ' active' : ''}`}
+              onClick={() => handleFlip('h')}
+              disabled={!selectedClip}
+              title="Mirror horizontally"
+            >
+              <FlipHorizontal2 size={15} />
+              Flip H
+            </button>
+            <button
+              className={`effect-btn${selectedClip?.flipV ? ' active' : ''}`}
+              onClick={() => handleFlip('v')}
+              disabled={!selectedClip}
+              title="Mirror vertically"
+            >
+              <FlipVertical2 size={15} />
+              Flip V
+            </button>
+            <button
+              className={`effect-btn${selectedClip?.crop ? ' active' : ''}`}
+              onClick={handleCropReset}
+              disabled={!selectedClip}
+              title={selectedClip?.crop ? 'Reset crop to full frame' : 'Crop is full frame — drag the sliders below to crop'}
+            >
+              <Crop size={15} />
+              Crop
+            </button>
+          </div>
+
+          {selectedClip && (
+            <div style={{ marginTop: 8, display: 'grid', gridTemplateColumns: 'auto 1fr auto', gap: '4px 8px', alignItems: 'center', fontSize: 10.5 }}>
+              {([
+                { key: 'x' as const, label: 'Crop X', max: 0.95 },
+                { key: 'y' as const, label: 'Crop Y', max: 0.95 },
+                { key: 'width' as const, label: 'Width', max: 1 },
+                { key: 'height' as const, label: 'Height', max: 1 },
+              ]).map(({ key, label, max }) => {
+                const cur = selectedClip.crop ?? { x: 0, y: 0, width: 1, height: 1 };
+                const min = key === 'width' || key === 'height' ? 0.05 : 0;
+                return (
+                  <div key={key} style={{ display: 'contents' }}>
+                    <span className="dim">{label}</span>
+                    <input
+                      type="range" min={min} max={max} step={0.01}
+                      value={cur[key]}
+                      onChange={handleCropChange(key)}
+                      aria-label={label}
+                      style={{ width: '100%' }}
+                    />
+                    <span style={{ fontVariantNumeric: 'tabular-nums', minWidth: 34, textAlign: 'right' }}>{Math.round(cur[key] * 100)}%</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
+            <input
+              value={tcValue}
+              onChange={(e) => setTcValue(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleTimecode('split'); }}
+              placeholder="mm:ss or seconds…"
+              aria-label="Timecode"
+              style={{ width: 118, background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 9px', fontSize: 11.5, color: 'inherit', fontVariantNumeric: 'tabular-nums' }}
+            />
+            <button className="btn btn-sm btn-ghost" onClick={() => handleTimecode('go')} title="Move the playhead here">Go</button>
+            <button className="btn btn-sm" onClick={() => handleTimecode('split')} title="Split the clip at this exact time (Enter)"><Scissors size={12} /> Split at time</button>
+          </div>
+          <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+            <button className="btn btn-sm btn-ghost" style={{ flex: 1 }} onClick={() => handleDeleteSide('before')} disabled={!selectedClip} title="Ripple-delete the selected clip's content before the playhead">
+              <ArrowLeftToLine size={12} /> Del before
+            </button>
+            <button className="btn btn-sm btn-ghost" style={{ flex: 1 }} onClick={() => handleDeleteSide('after')} disabled={!selectedClip} title="Ripple-delete the selected clip's content after the playhead">
+              Del after <ArrowRightToLine size={12} />
+            </button>
+          </div>
+        </div>
+
         {/* Transitions */}
         <div>
           <div className="h2" style={{ marginBottom: 8 }}>Transitions</div>
@@ -570,6 +875,7 @@ export default function EditorView() {
             <button className="btn btn-sm btn-ghost" onClick={analyzeScenes} disabled={analysing} title="AI scene-cut detection + automatic frame capture">
               {analysing ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />} {analysing ? 'AI scan…' : 'AI scan'}
             </button>
+            <button className="btn btn-sm btn-ghost" onClick={handleAddMarker} title="Drop a marker at the playhead (click a marker flag to jump; double-click to delete)"><Flag size={13} /> Mark</button>
             <button className="btn btn-sm btn-ghost" onClick={() => setStep('captions')}>Captions →</button>
           </div>
         </div>
@@ -579,6 +885,19 @@ export default function EditorView() {
             <div className="ruler" style={{ marginLeft: trackLabelWidth }}>
               {Array.from({ length: Math.floor(duration / 5) + 1 }, (_, i) => i * 5).map((tick) => (
                 <div key={tick} className="ruler-tick" style={{ left: tick * pxPerSec }}>{fmtTime(tick)}</div>
+              ))}
+              {markers.map((m, i) => (
+                <button
+                  key={`marker-${i}-${m}`}
+                  className="marker-flag"
+                  style={{ left: m * pxPerSec }}
+                  title={`Marker @ ${fmtTime(m)} — click to jump, double-click to delete`}
+                  onClick={() => seek(m)}
+                  onDoubleClick={() => mutateProject((p) => removeMarkerAt(p, i))}
+                  aria-label={`Marker at ${fmtTime(m)}`}
+                >
+                  <Flag size={11} fill="#f5c518" />
+                </button>
               ))}
             </div>
 
@@ -607,6 +926,13 @@ export default function EditorView() {
                     >
                       <div className="clip-trim left" onPointerDown={(e) => onClipPointerDown(e, clip.id, 'trim-left')} onPointerMove={onClipPointerMove} onPointerUp={onClipPointerUp} />
                       <div className="clip-name">{clip.name}</div>
+                      <div className="clip-badges">
+                        {clip.reverse && <Rewind size={10} aria-label="Reversed" />}
+                        {clip.freezeAt != null && <Snowflake size={10} aria-label="Freeze frame" />}
+                        {(clip.rotation ?? 0) !== 0 && <RotateCw size={10} aria-label={`Rotated ${clip.rotation}°`} />}
+                        {(clip.flipH || clip.flipV) && <FlipHorizontal2 size={10} aria-label="Mirrored" />}
+                        {clip.crop && <Crop size={10} aria-label="Cropped" />}
+                      </div>
                       <div className="clip-dur">{clipDuration(clip).toFixed(2)}s</div>
                       <div className="clip-trim right" onPointerDown={(e) => onClipPointerDown(e, clip.id, 'trim-right')} onPointerMove={onClipPointerMove} onPointerUp={onClipPointerUp} />
                     </div>

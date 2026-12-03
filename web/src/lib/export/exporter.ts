@@ -9,7 +9,7 @@ import { buildSrtFromSegments, buildVttFromSegments, buildTxtFromSegments } from
 import { CAPTION_LAYER_IDS as LAYER_STACK } from '../captions/layers';
 import { convertSrtToFmAbhaya } from '../captions/fmAbhaya';
 import { sampleZooms } from '../fx/autoZoom';
-import { clipAtTime, clipDuration, sourceTimeForTimeline } from '../timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip } from '../timeline/project';
 import { getPersonMask, upscaleMask } from '../recorder/segmenter';
 import { drawCaptionSegment } from './renderCaption';
 import { playSfx, getSharedAudioContext, type SfxName } from '../audio/sfx';
@@ -295,6 +295,74 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
   for (const clip of clips) {
     if (signal?.cancelled) return;
 
+    // Freeze frames render a still; reverse clips cannot be played by the
+    // media element, so step backwards deterministically by wall clock.
+    const stepped = clip.freezeAt != null || clip.reverse;
+    if (stepped) {
+      await seekVideo(sourceVideo, clip.freezeAt ?? clip.sourceEnd - 0.001);
+      sourceVideo.pause();
+      const clipDurLocal = clipDuration(clip);
+      const wallStart = performance.now();
+      const clipStartTimelineLocal = clip.timelineStart;
+      await new Promise<void>((resolve, reject) => {
+        let raf = 0;
+        let failed: unknown = null;
+        const tick = async () => {
+          if (failed) return;
+          if (signal?.cancelled) {
+            sourceVideo.pause();
+            cancelAnimationFrame(raf);
+            resolve();
+            return;
+          }
+          const wallElapsed = (performance.now() - wallStart) / 1000;
+          if (wallElapsed >= clipDurLocal) {
+            sourceVideo.pause();
+            resolve();
+            return;
+          }
+          const tlT = clipStartTimelineLocal + wallElapsed;
+          timelineT = tlT;
+          const srcT = sourceTimeForClip(clip, tlT);
+          if (clip.freezeAt == null) {
+            try {
+              await seekVideo(sourceVideo, srcT);
+            } catch {
+              /* keep the last decoded frame */
+            }
+          }
+          try {
+            await drawFrame(ctx, sourceVideo, project, settings, tlT, srcT, width, height, maskCanvas, maskCtx, personCanvas, personCtx, needPersonPass, captionTiming);
+          } catch (err) {
+            failed = err;
+            sourceVideo.pause();
+            cancelAnimationFrame(raf);
+            reject(err);
+            return;
+          }
+          for (const evt of sfxQueue) {
+            if (evt.at <= tlT && !playedSfx.has(evt.id)) {
+              playedSfx.add(evt.id);
+              try {
+                playSfx(audioCtx, mediaDest, evt.sfx as SfxName, audioCtx.currentTime + 0.03, evt.gain);
+              } catch (e) {
+                console.warn('[export] sfx failed', evt.sfx, e);
+              }
+            }
+          }
+          const elapsed = (performance.now() - startedAt) / 1000;
+          onProgress?.({
+            phase: 'rendering',
+            progress: Math.min(0.99, tlT / Math.max(0.001, totalTimeline)),
+            elapsedSec: elapsed,
+          });
+          raf = requestAnimationFrame(() => void tick());
+        };
+        raf = requestAnimationFrame(() => void tick());
+      });
+      continue;
+    }
+
     // Position the source at the in-point of this clip
     await seekVideo(sourceVideo, clip.sourceStart);
     await sourceVideo.play();
@@ -463,6 +531,57 @@ async function drawFrame(
 
   const vw = video.videoWidth || 1920;
   const vh = video.videoHeight || 1080;
+
+  // Active clip's render region: crop window (fractions of the source),
+  // quarter-turn rotation and mirror flips. Cover-fit keeps the region free
+  // of distortion; the rounded-corner clip handles overflow.
+  const regionClip = clipAtTime(project.clips, t).clip;
+  const regionCrop = regionClip?.crop ?? null;
+  const regionRot = regionClip?.rotation ?? 0;
+  const regionFlipH = Boolean(regionClip?.flipH);
+  const regionFlipV = Boolean(regionClip?.flipV);
+  const rsx = regionCrop ? regionCrop.x * vw : 0;
+  const rsy = regionCrop ? regionCrop.y * vh : 0;
+  const rsw = regionCrop ? Math.max(2, regionCrop.width * vw) : vw;
+  const rsh = regionCrop ? Math.max(2, regionCrop.height * vh) : vh;
+
+  const drawRegion = (
+    target: CanvasRenderingContext2D,
+    img: CanvasImageSource,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    dx: number,
+    dy: number,
+    dw: number,
+    dh: number,
+    radius: number,
+  ) => {
+    const cxF = dx + dw / 2;
+    const cyF = dy + dh / 2;
+    const sideways = regionRot % 180 !== 0;
+    const boxW = sideways ? dh : dw;
+    const boxH = sideways ? dw : dh;
+    const regionAspect = sw / sh;
+    let destW = boxW;
+    let destH = destW / regionAspect;
+    if (destH < boxH) {
+      destH = boxH;
+      destW = destH * regionAspect;
+    }
+    target.save();
+    if (radius > 0) {
+      roundRectPath(target, dx, dy, dw, dh, radius);
+      target.clip();
+    }
+    target.translate(cxF, cyF);
+    if (regionRot) target.rotate((regionRot * Math.PI) / 180);
+    target.scale(regionFlipH ? -1 : 1, regionFlipV ? -1 : 1);
+    target.drawImage(img, sx, sy, sw, sh, -destW / 2, -destH / 2, destW, destH);
+    target.restore();
+  };
+
   const srcAspect = vw / vh;
   const dstAspect = width / height;
   let cw: number, ch: number;
@@ -552,9 +671,7 @@ async function drawFrame(
       ctx.shadowBlur = 0;
       ctx.shadowOffsetY = 0;
     }
-    roundRectPath(ctx, frameX, frameY, frameW, frameH, cornerR);
-    ctx.clip();
-    ctx.drawImage(video, frameX, frameY, frameW, frameH);
+    drawRegion(ctx, video, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, cornerR);
     ctx.restore();
     if (cornerR > 0) {
       ctx.save();
@@ -565,7 +682,7 @@ async function drawFrame(
       ctx.restore();
     }
   } else {
-    ctx.drawImage(video, frameX, frameY, frameW, frameH);
+    drawRegion(ctx, video, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, 0);
   }
   ctx.restore();
   ctx.filter = 'none';
@@ -608,11 +725,18 @@ async function drawFrame(
 
       personCtx.clearRect(0, 0, width, height);
       personCtx.save();
-      personCtx.drawImage(video, frameX, frameY, frameW, frameH);
+      drawRegion(personCtx, video, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, cornerR);
       personCtx.globalCompositeOperation = 'destination-in';
       personCtx.imageSmoothingEnabled = true;
       personCtx.imageSmoothingQuality = 'high';
-      personCtx.drawImage(maskCanvas, frameX, frameY, frameW, frameH);
+      if (regionCrop || regionRot || regionFlipH || regionFlipV) {
+        // Map the crop window into mask space so person and frame stay aligned
+        const ms = maskCanvas.width / vw;
+        const mh = maskCanvas.height / vh;
+        drawRegion(personCtx, maskCanvas, rsx * ms, rsy * mh, rsw * ms, rsh * mh, frameX, frameY, frameW, frameH, 0);
+      } else {
+        personCtx.drawImage(maskCanvas, frameX, frameY, frameW, frameH);
+      }
       personCtx.restore();
 
       ctx.drawImage(personCanvas, 0, 0);

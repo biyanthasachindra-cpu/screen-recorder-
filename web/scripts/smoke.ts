@@ -3,7 +3,7 @@ import { CAPTION_STYLES, CAPTION_STYLE_MAP, STYLE_CATEGORIES } from '../src/lib/
 import { singlishToSinhala } from '../src/lib/captions/singlish';
 import { buildSrtFromSegments, parseSrt, segmentsFromSrt } from '../src/lib/captions/srt';
 import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
-import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration } from '../src/lib/timeline/project';
+import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration, toggleReverseClip, rotateClip, toggleFlipClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, sourceTimeForClip } from '../src/lib/timeline/project';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
 import type { CaptionSegment } from '../src/types';
 
@@ -95,6 +95,41 @@ const repacked = repackClips([
   { ...clip, id: 'b', timelineStart: 5 },
 ]);
 ok('repack closes gaps', repacked[0].timelineStart === 0 && repacked[1].timelineStart > 50);
+
+// 5b) Clip tools — reverse / rotate / flip / crop / freeze / markers / timecode
+const reversed = toggleReverseClip(project, clip.id);
+ok('reverse toggles on', reversed.clips[0].reverse === true);
+ok('reverse source maps from the end', Math.abs(sourceTimeForClip(reversed.clips[0], 0) - clip.sourceEnd) < 0.001);
+const unreversed = toggleReverseClip(reversed, clip.id);
+ok('reverse toggles off', !unreversed.clips[0].reverse);
+const rotated = rotateClip(rotateClip(project, clip.id, 1), clip.id, 1);
+ok('rotate cycles quarter turns', rotated.clips[0].rotation === 180);
+const rotatedWrap = rotateClip(rotateClip(rotateClip(rotateClip(project, clip.id, 1), clip.id, 1), clip.id, 1), clip.id, 1);
+ok('rotate wraps to 0', rotatedWrap.clips[0].rotation === 0);
+const flipped = toggleFlipClip(project, clip.id, 'h');
+ok('flip horizontal toggles', flipped.clips[0].flipH === true);
+const cropped = setClipCrop(project, clip.id, { x: -0.5, y: 0.2, width: 2, height: 0.5 });
+ok('crop clamps to source bounds', cropped.clips[0].crop!.x === 0 && cropped.clips[0].crop!.width === 1 && Math.abs(cropped.clips[0].crop!.y - 0.2) < 1e-9);
+const croppedOk = setClipCrop(project, clip.id, { x: 0.25, y: 0.2, width: 0.5, height: 0.6 });
+ok('crop keeps valid rect', Math.abs(croppedOk.clips[0].crop!.x - 0.25) < 1e-9 && Math.abs(croppedOk.clips[0].crop!.width - 0.5) < 1e-9);
+const freezeRes = insertFreezeFrame(project, clip.id, 10, 2);
+ok('freeze inserts a still segment', freezeRes.inserted && freezeRes.project.clips.length === 3);
+const freezeMid = freezeRes.project.clips.find((c) => Math.abs(c.timelineStart - 10) < 0.05)!;
+ok('freeze segment is 2s still', freezeMid.freezeAt != null && Math.abs(clipDuration(freezeMid) - 2) < 0.05);
+ok('freeze source time matches playhead', Math.abs((freezeMid.freezeAt ?? -1) - (clip.sourceStart + 10)) < 0.05);
+ok('freeze keeps timeline length (captions/zooms stay aligned)', Math.abs(freezeRes.project.duration - project.duration) < 0.5);
+const beforeCut = deleteClipBeforePlayhead(project, clip.id, 20);
+ok('delete before playhead trims sourceStart', Math.abs(beforeCut.clips[0].sourceStart - (clip.sourceStart + 20)) < 0.05 && beforeCut.clips[0].timelineStart === 0);
+const afterCut = deleteClipAfterPlayhead(project, clip.id, 20);
+ok('delete after playhead trims sourceEnd', Math.abs(afterCut.clips[0].sourceEnd - (clip.sourceStart + 20)) < 0.05);
+const marked = addMarker(addMarker(project, 12.5), 3);
+ok('markers sorted on add', marked.markers![0] === 3 && marked.markers![1] === 12.5);
+const unmarked = removeMarkerAt(marked, 0);
+ok('marker removal', unmarked.markers!.length === 1 && unmarked.markers![0] === 12.5);
+ok('timecode parses mm:ss', Math.abs((parseTimecode('1:15') ?? -1) - 75) < 1e-9);
+ok('timecode parses seconds', Math.abs((parseTimecode('75.5') ?? -1) - 75.5) < 1e-9);
+ok('timecode parses h:mm:ss', Math.abs((parseTimecode('0:01:15') ?? -1) - 75) < 1e-9);
+ok('timecode rejects garbage', parseTimecode('abc') === null && parseTimecode('1:75') === null);
 
 // 6) Surprise Me
 const surpriseProject = {

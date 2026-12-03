@@ -43,6 +43,13 @@ export interface SfxEvent {
   gain: number;
 }
 
+export interface CropRect {
+  x: number; // 0..1 fraction of source width
+  y: number; // 0..1 fraction of source height
+  width: number; // 0..1 fraction of source width
+  height: number; // 0..1 fraction of source height
+}
+
 export interface VideoClip {
   id: string;
   name: string;
@@ -50,6 +57,12 @@ export interface VideoClip {
   sourceStart: number; // source in-point (seconds)
   sourceEnd: number; // source out-point (seconds)
   timelineStart: number; // position on timeline (seconds)
+  rotation?: 0 | 90 | 180 | 270; // quarter turns applied at render time
+  flipH?: boolean;
+  flipV?: boolean;
+  crop?: CropRect | null; // composition crop (reframes the clip)
+  reverse?: boolean; // play the trimmed window backwards (audio muted)
+  freezeAt?: number | null; // if set, render a still of this source time for the whole clip
 }
 
 export interface FrameCapture {
@@ -84,6 +97,7 @@ export interface Project {
   captions: CaptionSegment[];
   assets: ProjectAssets;
   cursorTrack?: CursorSample[];
+  markers?: number[]; // timeline positions (seconds) laid by the user
 }
 
 export type StudioStep = 'record' | 'edit' | 'captions' | 'export' | 'models';
