@@ -467,3 +467,16 @@ input, select, textarea { font-family: var(--font-ui); color: inherit; }
 .anno-size span { display: block; border-radius: 999px; background: #fff; }
 .anno-size[data-active='true'] { opacity: 1; }
 .anno-size[data-active='true'] span { background: var(--gold, #f5c518); }
+
+/* Saved look presets */
+.looks-list { display: flex; flex-direction: column; gap: 5px; }
+.look-row { display: flex; align-items: center; gap: 6px; }
+.look-apply {
+  flex: 1; display: flex; align-items: center; gap: 9px; text-align: left;
+  background: var(--panel-2, #17171d); border: 1px solid var(--border, #26262e);
+  border-radius: 10px; padding: 7px 10px; cursor: pointer; color: var(--text, #fff);
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.look-apply:hover { border-color: var(--gold, #f5c518); transform: translateY(-1px); }
+.look-dot { width: 22px; height: 16px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.18); flex-shrink: 0; }
+.look-name { font-size: 12px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -4,6 +4,7 @@ import {
   Pause,
   Scissors,
   Trash2,
+  Save,
   Wand2,
   ZoomIn,
   MousePointerClick,
@@ -18,6 +19,7 @@ import {
   Film,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
+import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
 import { clipAtTime, clipDuration, sourceTimeForTimeline, moveClip } from '../lib/timeline/project';
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
@@ -57,8 +59,12 @@ export default function EditorView() {
     generateZooms,
     clearAutoZooms,
     addClickZooms,
+    setSettings,
+    setExportSettings,
   } = useStudio();
-  const { project, selectedClipId, surpriseLabel, lastSurpriseNotes } = state;
+  const { project, selectedClipId, surpriseLabel, lastSurpriseNotes, settings, exportSettings } = state;
+  const [looks, setLooks] = useState<LookPreset[]>(() => listLookPresets());
+  const [lookName, setLookName] = useState('');
   const clickCount = (project.cursorTrack ?? []).filter((s) => s.click).length;
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -358,6 +364,51 @@ export default function EditorView() {
               </ul>
             </div>
           )}
+        </div>
+
+        {/* Saved looks (presets) */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8 }}>Saved looks <span style={{ color: 'var(--text-faint)' }}>· one-click style recall</span></div>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+            <input
+              value={lookName}
+              onChange={(e) => setLookName(e.target.value)}
+              placeholder="Name this look… e.g. “TikTok Sinhala Bold”"
+              aria-label="Look name"
+              style={{ flex: 1, background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 9px', fontSize: 11.5, color: 'inherit' }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && lookName.trim()) {
+                  saveLookPreset(lookName, settings, exportSettings);
+                  setLooks(listLookPresets());
+                  setLookName('');
+                  toast('success', `Saved look “${lookName.trim()}”`);
+                }
+              }}
+            />
+            <button className="btn btn-sm btn-gold" disabled={!lookName.trim()} onClick={() => { saveLookPreset(lookName, settings, exportSettings); setLooks(listLookPresets()); setLookName(''); toast('success', 'Look saved'); }}>
+              <Save size={13} /> Save
+            </button>
+          </div>
+          {looks.length > 0 && (
+            <div className="looks-list">
+              {looks.map((look) => (
+                <div key={look.id} className="look-row">
+                  <button
+                    className="look-apply"
+                    title={`Apply “${look.name}” — font ${look.settings.fontFamily}, ${look.exportSettings.background} backdrop, ${Math.round(look.exportSettings.videoPadding * 100)}% padding`}
+                    onClick={() => { setSettings(look.settings); setExportSettings(look.exportSettings); toast('success', `Applied look “${look.name}”`); }}
+                  >
+                    <span className="look-dot" style={{ background: look.exportSettings.background === 'sunset' ? 'linear-gradient(135deg,#ff9966,#8e2de2)' : look.exportSettings.background === 'ocean' ? 'linear-gradient(135deg,#43c6ac,#191654)' : look.exportSettings.background === 'light' ? '#e8e6e0' : look.exportSettings.background === 'black' ? '#050507' : look.exportSettings.background === 'studio' ? '#232329' : '#3a3a44' }} />
+                    <span className="look-name">{look.name}</span>
+                  </button>
+                  <button className="icon-toggle" style={{ width: 26, height: 26 }} onClick={() => { deleteLookPreset(look.id); setLooks(listLookPresets()); }} aria-label={`Delete look ${look.name}`}>
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="faint" style={{ fontSize: 10, marginTop: 6 }}>Captures caption font/timing/size + export resolution, backdrop, padding, corners, shadow, SFX &amp; music. Stored locally.</p>
         </div>
 
         {/* Auto zoom */}

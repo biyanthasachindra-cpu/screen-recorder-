@@ -32,6 +32,7 @@ npm run smoke        # pure-logic smoke tests (styles, SRT, Sinhala, zooms, Surp
 - **Scene detection** — samples the source at 2 fps and flags cuts (8×8 luma grid), auto-captures frames at every cut.
 - **Surprise Me** — one-click complete auto edit: beat cuts, caption style, speech-synced zooms, transitions, SFX — plus **“Try Another”** to cycle eight curated combos (Gold Rush, Island Premiere, Neon Night Drive, Clean Broadcast, Chrome Impact, Karaoke King, Monsoon Minimal, Duet Split).
 - **Background music** — three procedural backing tracks (Colombo Nights lo-fi, Tropical Drift island skank, Rising Waves EDM) synthesized offline at export time and mixed under your voice — no audio downloads, ever.
+- **Saved looks** — one-click preset library: stores caption font/timing/size + export resolution, backdrop, padding, corners, shadow, SFX and music per named look, applied instantly (Capptivo-style presets).
 
 ### 💬 AI Captions — Sinhala-first
 - **Word-by-word captions** with millisecond timings, powered locally in your browser by **Whisper** (WebGPU → WASM fallback, quantized):
