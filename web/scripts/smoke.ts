@@ -4,6 +4,8 @@ import { singlishToSinhala } from '../src/lib/captions/singlish';
 import { buildSrtFromSegments, parseSrt, segmentsFromSrt } from '../src/lib/captions/srt';
 import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
 import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration, toggleReverseClip, rotateClip, toggleFlipClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, sourceTimeForClip, setClipSpeed, setClipSpeedCurve, curvePos, hasSpeedRamp } from '../src/lib/timeline/project';
+import { FILTER_PRESETS, composeClipFilter, adjustCss, ADJUST_DEFAULTS } from '../src/lib/fx/color';
+import { setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor } from '../src/lib/timeline/project';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
 import type { CaptionSegment } from '../src/types';
 
@@ -148,6 +150,26 @@ const mono = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1].map((u) => curv
 ok('bullet curve strictly increasing', mono.every((v, i) => i === 0 || v > mono[i - 1]));
 const endPoints = (['flashIn', 'flashOut', 'hero', 'montage', 'jump', 'bullet'] as const).every((c) => Math.abs(curvePos(c, 0)) < 1e-9 && Math.abs(curvePos(c, 1) - 1) < 1e-9);
 ok('all curves run 0 → 1', endPoints);
+
+// 5d) Color — filters, intensity, adjust, reset
+const neutralFilter = composeClipFilter(project.clips[0]);
+ok('no colour settings → none', neutralFilter === 'none');
+const monoClip = setClipFilter(project, clip.id, 'mono');
+const monoStrong = composeClipFilter({ ...monoClip.clips[0], filterIntensity: 1 });
+ok('mono preset at full intensity desaturates', monoStrong.includes('grayscale(1)'));
+const monoWeak = composeClipFilter({ ...monoClip.clips[0], filterIntensity: 0 });
+ok('mono preset at zero intensity is identity', monoWeak === 'none');
+const intensityClamped = setClipFilterIntensity(project, clip.id, 7);
+ok('filter intensity clamps to 1', intensityClamped.clips[0].filterIntensity === 1);
+const brightClip = setClipAdjust(project, clip.id, { brightness: 2.4, contrast: 0.2 });
+ok('adjust clamps brightness/contrast', brightClip.clips[0].adjust!.brightness === 1.5 && brightClip.clips[0].adjust!.contrast === 0.5);
+const warmCss = adjustCss({ ...ADJUST_DEFAULTS, temperature: 0.8 });
+ok('warm temperature adds sepia', warmCss.includes('sepia('));
+const coolCss = adjustCss({ ...ADJUST_DEFAULTS, temperature: -0.8 });
+ok('cool temperature shifts hue', coolCss.includes('hue-rotate('));
+const reset = resetClipColor(brightClip, brightClip.clips[0].id);
+ok('reset clears filter + adjust', !reset.clips[0].adjust && !reset.clips[0].filterId);
+ok('all 11 filter presets defined with intensity functions', FILTER_PRESETS.length === 11 && FILTER_PRESETS.every((f) => typeof f.css(0.5) === 'string'));
 
 // 6) Surprise Me
 const surpriseProject = {

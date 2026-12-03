@@ -52,6 +52,14 @@ export interface CropRect {
 
 export type SpeedCurveId = 'none' | 'flashIn' | 'flashOut' | 'hero' | 'montage' | 'jump' | 'bullet';
 
+export interface ClipAdjust {
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  temperature: number;
+  tint: number;
+}
+
 export interface VideoClip {
   id: string;
   name: string;
@@ -67,6 +75,9 @@ export interface VideoClip {
   freezeAt?: number | null; // if set, render a still of this source time for the whole clip
   speed?: number; // playback rate for the trimmed window (timeline seconds = window / speed)
   speedCurve?: SpeedCurveId; // non-linear ramp within the window (video-only, frame stepped)
+  filterId?: string; // colour filter preset id (see lib/fx/color.ts)
+  filterIntensity?: number; // 0..1
+  adjust?: ClipAdjust; // basic correction: brightness/contrast/saturation/temperature/tint
 }
 
 export interface FrameCapture {

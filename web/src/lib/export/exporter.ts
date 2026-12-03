@@ -10,6 +10,7 @@ import { CAPTION_LAYER_IDS as LAYER_STACK } from '../captions/layers';
 import { convertSrtToFmAbhaya } from '../captions/fmAbhaya';
 import { sampleZooms } from '../fx/autoZoom';
 import { clipAtTime, clipDuration, sourceTimeForClip, hasSpeedRamp } from '../timeline/project';
+import { composeClipFilter } from '../fx/color';
 import { getPersonMask, upscaleMask } from '../recorder/segmenter';
 import { drawCaptionSegment } from './renderCaption';
 import { playSfx, getSharedAudioContext, type SfxName } from '../audio/sfx';
@@ -665,6 +666,13 @@ async function drawFrame(
       ctx.filter = `blur(${Math.round((1 - transitionProgress) * 16)}px)`;
     }
   }
+  // Per-clip colour filter (CapCut Filters/Adjust) — composes with any
+  // transition blur set above. Backdrop stays unfiltered by design.
+  const clipFilter = composeClipFilter(activeClip);
+  if (clipFilter !== 'none') {
+    ctx.filter = !ctx.filter || ctx.filter === 'none' ? clipFilter : `${ctx.filter} ${clipFilter}`;
+  }
+
   // Composed frame: rounded clip + drop shadow over the backdrop
   if (cornerR > 0 || shadowStrength > 0 || padFrac > 0) {
     ctx.save();
@@ -733,7 +741,9 @@ async function drawFrame(
 
       personCtx.clearRect(0, 0, width, height);
       personCtx.save();
+      if (clipFilter !== 'none') personCtx.filter = clipFilter;
       drawRegion(personCtx, video, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, cornerR);
+      personCtx.filter = 'none';
       personCtx.globalCompositeOperation = 'destination-in';
       personCtx.imageSmoothingEnabled = true;
       personCtx.imageSmoothingQuality = 'high';

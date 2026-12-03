@@ -29,10 +29,13 @@ import {
   ArrowRightToLine,
   Gauge,
   Zap,
+  Palette,
+  Sun,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
-import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, hasSpeedRamp } from '../lib/timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, hasSpeedRamp } from '../lib/timeline/project';
+import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
 import { SFX_LIBRARY, getSharedAudioContext, playSfx, type SfxName } from '../lib/audio/sfx';
@@ -391,6 +394,8 @@ export default function EditorView() {
     };
   }, [activeClip, srcSize, stageSize]);
 
+  const clipFilterStr = useMemo(() => composeClipFilter(activeClip), [activeClip]);
+
   const wrapperTransform = useMemo(() => {
     let s = zoom.scale;
     let x = (0.5 - zoom.x) * (s - 1) * 100;
@@ -542,7 +547,7 @@ export default function EditorView() {
                 playsInline
                 onEnded={() => setPlaying(false)}
                 onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
-                style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000' }}
+                style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', filter: clipFilterStr }}
               />
             </div>
           ) : (
@@ -552,7 +557,7 @@ export default function EditorView() {
               playsInline
               onEnded={() => setPlaying(false)}
               onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
-              style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000' }}
+              style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000', filter: clipFilterStr }}
             />
           )}
         </div>
@@ -861,6 +866,75 @@ export default function EditorView() {
               Del after <ArrowRightToLine size={12} />
             </button>
           </div>
+        </div>
+
+        {/* Filters — CapCut-style looks with intensity */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Palette size={12} /> Filters <span style={{ color: 'var(--text-faint)' }}>· selected clip</span></div>
+          <div className="effect-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+            {FILTER_PRESETS.map((preset) => {
+              const active = selectedClip
+                ? preset.id === 'none'
+                  ? !selectedClip.filterId || selectedClip.filterId === 'none'
+                  : selectedClip.filterId === preset.id
+                : preset.id === 'none';
+              return (
+                <button
+                  key={preset.id}
+                  className={`effect-btn${active ? ' active' : ''}`}
+                  disabled={!selectedClip}
+                  onClick={() => selectedClipId && mutateProject((p) => setClipFilter(p, selectedClipId, preset.id))}
+                  title={preset.id === 'none' ? 'Clear the colour filter' : `Apply the ${preset.label} filter`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
+            <span className="dim" style={{ fontSize: 10.5 }}>Intensity</span>
+            <input
+              type="range" min={0} max={1} step={0.01}
+              value={selectedClip?.filterIntensity ?? 0.8}
+              disabled={!selectedClip || !selectedClip.filterId || selectedClip.filterId === 'none'}
+              onChange={(e) => selectedClipId && mutateProject((p) => setClipFilterIntensity(p, selectedClipId, Number(e.target.value)))}
+              aria-label="Filter intensity"
+              style={{ flex: 1 }}
+            />
+            <span style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums', minWidth: 34, textAlign: 'right' }}>{Math.round((selectedClip?.filterIntensity ?? 0.8) * 100)}%</span>
+          </div>
+        </div>
+
+        {/* Adjust — basic correction (brightness / contrast / saturation / white balance) */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Sun size={12} /> Adjust <span style={{ color: 'var(--text-faint)' }}>· basic correction</span></div>
+          {([
+            { key: 'brightness' as const, label: 'Brightness', min: 0.5, max: 1.5, def: 1, fmt: (v: number) => v.toFixed(2) },
+            { key: 'contrast' as const, label: 'Contrast', min: 0.5, max: 1.5, def: 1, fmt: (v: number) => v.toFixed(2) },
+            { key: 'saturation' as const, label: 'Saturation', min: 0, max: 2, def: 1, fmt: (v: number) => v.toFixed(2) },
+            { key: 'temperature' as const, label: 'Temperature', min: -1, max: 1, def: 0, fmt: (v: number) => (v > 0 ? '+' : '') + v.toFixed(2) },
+            { key: 'tint' as const, label: 'Tint', min: -1, max: 1, def: 0, fmt: (v: number) => (v > 0 ? '+' : '') + v.toFixed(2) },
+          ]).map(({ key, label, min, max, def, fmt }) => {
+            const value = selectedClip?.adjust?.[key] ?? ADJUST_DEFAULTS[key];
+            return (
+              <div key={key} style={{ display: 'grid', gridTemplateColumns: '76px 1fr 38px', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                <span className="dim" style={{ fontSize: 10.5 }}>{label}</span>
+                <input
+                  type="range" min={min} max={max} step={0.01}
+                  value={value}
+                  disabled={!selectedClip}
+                  onChange={(e) => selectedClipId && mutateProject((p) => setClipAdjust(p, selectedClipId, { [key]: Number(e.target.value) }))}
+                  aria-label={label}
+                  onDoubleClick={() => selectedClipId && mutateProject((p) => setClipAdjust(p, selectedClipId, { [key]: def }))}
+                />
+                <span style={{ fontSize: 10, fontVariantNumeric: 'tabular-nums', textAlign: 'right' }}>{fmt(value)}</span>
+              </div>
+            );
+          })}
+          <button className="btn btn-sm btn-ghost btn-block" style={{ marginTop: 8 }} disabled={!selectedClip} onClick={() => selectedClipId && mutateProject((p) => resetClipColor(p, selectedClipId))}>
+            Reset filters &amp; adjust
+          </button>
+          <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>Temperature/tint are directional approximations via CSS filters (warm = sepia, cool = hue shift). Double-click any slider to reset it. HSL, curves and per-channel wheels are not modelled — export parity is guaranteed for everything in this panel.</p>
         </div>
 
         {/* Transitions */}

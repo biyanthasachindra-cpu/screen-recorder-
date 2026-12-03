@@ -1,7 +1,7 @@
 // Timeline project model operations: splitting, ripple delete, trimming,
 // clip insertion. All operations are pure functions over the project.
 
-import type { ClipTransition, CropRect, Project, SpeedCurveId, VideoClip, ZoomKeyframe } from '../../types';
+import type { ClipTransition, ClipAdjust, CropRect, Project, SpeedCurveId, VideoClip, ZoomKeyframe } from '../../types';
 import { uid } from '../captions/srt';
 
 export function emptyProject(name = 'Untitled Project'): Project {
@@ -188,6 +188,43 @@ export function setClipSpeed(project: Project, clipId: string, speed: number): P
 
 export function setClipSpeedCurve(project: Project, clipId: string, curve: SpeedCurveId): Project {
   return mutateClipById(project, clipId, (c) => ({ ...c, speedCurve: curve }));
+}
+
+export function setClipFilter(project: Project, clipId: string, filterId: string): Project {
+  return mutateClipById(project, clipId, (c) => ({ ...c, filterId }));
+}
+
+export function setClipFilterIntensity(project: Project, clipId: string, intensity: number): Project {
+  const i = Math.min(1, Math.max(0, Number.isFinite(intensity) ? intensity : 0.8));
+  return mutateClipById(project, clipId, (c) => ({ ...c, filterIntensity: i }));
+}
+
+export function setClipAdjust(project: Project, clipId: string, patch: Partial<ClipAdjust>): Project {
+  const clampNum = (v: number | undefined, lo: number, hi: number, fallback: number) =>
+    v == null || !Number.isFinite(v) ? fallback : Math.min(hi, Math.max(lo, v));
+  return mutateClipById(project, clipId, (c) => {
+    const cur = c.adjust ?? { brightness: 1, contrast: 1, saturation: 1, temperature: 0, tint: 0 };
+    return {
+      ...c,
+      adjust: {
+        brightness: clampNum(patch.brightness, 0.5, 1.5, cur.brightness),
+        contrast: clampNum(patch.contrast, 0.5, 1.5, cur.contrast),
+        saturation: clampNum(patch.saturation, 0, 2, cur.saturation),
+        temperature: clampNum(patch.temperature, -1, 1, cur.temperature),
+        tint: clampNum(patch.tint, -1, 1, cur.tint),
+      },
+    };
+  });
+}
+
+export function resetClipColor(project: Project, clipId: string): Project {
+  return mutateClipById(project, clipId, (c) => {
+    const next = { ...c };
+    delete next.filterId;
+    delete next.filterIntensity;
+    delete next.adjust;
+    return next;
+  });
 }
 
 function mutateClipById(
