@@ -25,6 +25,7 @@ import { CAPTION_LAYER_IDS, captionLayerLabel, captionLayerScale, captionLayerIn
 import { alignScriptToAsr } from '../lib/captions/scriptSync';
 import { transcribeAudio, translateSegments, WHISPER_MODELS, NLLB_LANGS, type NllbLangName } from '../lib/captions/whisper';
 import { downloadTextFile, exportSrt } from '../lib/export/exporter';
+import { polishTextsWithGemini, readGeminiKey, realignWords } from '../lib/captions/gemini';
 import type { CaptionSegment, CaptionWord } from '../types';
 import { uid } from '../lib/captions/srt';
 
@@ -167,6 +168,45 @@ export default function CaptionsView() {
     } finally {
       setTranscribing(false);
       setProgress(null);
+    }
+  };
+
+  // ── Optional: Gemini transcript polish (creator's own API key) ────────────
+  const polishWithGemini = async () => {
+    const segs = project.captions.filter((s) => s.layer === 'primary');
+    if (!segs.length) {
+      toast('warn', 'Generate captions first — Gemini polishes the primary layer');
+      return;
+    }
+    const key = readGeminiKey();
+    if (!key) {
+      toast('warn', 'Add your Gemini API key on the AI Models page — it stays in your browser');
+      return;
+    }
+    setTranslating(true);
+    setTranslateProgress('Asking Gemini to polish punctuation and spelling…');
+    try {
+      const texts = segs.map(segmentText);
+      const polished = await polishTextsWithGemini(texts, key);
+      mutateProject((p) => {
+        const next = [...p.captions];
+        let i = 0;
+        for (const seg of p.captions) {
+          if (seg.layer !== 'primary') continue;
+          const polishedText = polished[i];
+          i += 1;
+          if (!polishedText?.trim()) continue;
+          const idx = next.findIndex((s2) => s2.id === seg.id);
+          next[idx] = { ...seg, words: realignWords(polishedText, seg.words) };
+        }
+        return { ...p, captions: next };
+      });
+      toast('success', 'Transcript polished — word timings kept (re-timed only where the word count changed)');
+    } catch (e: any) {
+      toast('error', `Gemini polish failed: ${e?.message ?? e}`);
+    } finally {
+      setTranslating(false);
+      setTranslateProgress('');
     }
   };
 
@@ -659,6 +699,10 @@ export default function CaptionsView() {
                 ⚠ {lowConfidence} to check
               </button>
             )}
+            <button className="btn btn-sm btn-ghost" onClick={polishWithGemini} disabled={translating || !primary.length} title="Fix punctuation/spelling with Gemini (your own API key — set it on the AI Models page)">
+              {translating ? <Loader2 size={13} className="spin" /> : <Wand2 size={13} />}
+              Polish with Gemini
+            </button>
             <span className="faint" style={{ fontSize: 10.5 }}>{allWords.length} words</span>
           </div>
         </div>

@@ -27,6 +27,7 @@ export default function ModelsView() {
   const { state, toast, setSettings } = useStudio();
   const [probes, setProbes] = useState<Record<string, ProbeState>>({});
   const [tokenDraft, setTokenDraft] = useState(state.settings.hfToken);
+  const [geminiDraft, setGeminiDraft] = useState(() => { try { return localStorage.getItem('framecast.geminiKey') ?? ''; } catch { return ''; } });
   const [nsinaRunning, setNsinaRunning] = useState(false);
   const [nsinaRows, setNsinaRows] = useState<{ reference: string; hypothesis: string; wer: number; index: number }[]>([]);
   const [nsinaMean, setNsinaMean] = useState<number | null>(null);
@@ -63,6 +64,15 @@ export default function ModelsView() {
     void probeAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const saveGeminiKey = () => {
+    const value = geminiDraft.trim();
+    try {
+      if (value) localStorage.setItem('framecast.geminiKey', value);
+      else localStorage.removeItem('framecast.geminiKey');
+    } catch {}
+    toast('success', value ? 'Gemini key saved locally — captions can now be polished with Gemini' : 'Gemini key cleared');
+  };
 
   const saveToken = () => {
     setSettings({ hfToken: tokenDraft.trim() });
@@ -245,6 +255,29 @@ python scripts/sinhala_tts.py --engine f5 \
               )}
             </div>
           )}
+        </div>
+
+        {/* Gemini key (your own) */}
+        <div className="panel" style={{ padding: 16, marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="h2" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><KeyRound size={14} /> Gemini polish <span className="faint" style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>(optional, your own key)</span></div>
+          <p className="dim" style={{ fontSize: 11.5, lineHeight: 1.6 }}>
+            Optional accuracy boost: after Whisper generates captions, Gemini can fix punctuation, Sinhala spelling and obvious
+            ASR mistakes. Audio and text go from your browser directly to Google — FrameCast never sees the key or the content.
+            Keys come from Google AI Studio and have their own free tier and quota. Stored in localStorage only.
+          </p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              type="password"
+              value={geminiDraft}
+              onChange={(e) => setGeminiDraft(e.target.value)}
+              placeholder="AIza…"
+              autoComplete="off"
+              spellCheck={false}
+              style={{ flex: 1, background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '9px 11px', fontSize: 12.5, outline: 'none' }}
+            />
+            <button className="btn btn-sm btn-gold" onClick={saveGeminiKey}>Save</button>
+          </div>
+          <p className="faint" style={{ fontSize: 10.5, display: 'flex', gap: 6 }}><Info size={11} style={{ flexShrink: 0, marginTop: 1 }} /> Optional. Word timings are always kept on same word counts and re-spread evenly otherwise. Nothing is sent anywhere until you click “Polish with Gemini” in the caption editor.</p>
         </div>
 
         {/* HF token */}

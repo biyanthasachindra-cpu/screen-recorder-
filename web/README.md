@@ -54,8 +54,10 @@ npm run test:e2e     # Playwright — needs `npx playwright install --with-deps 
 - **Singlish → Sinhala** transliteration (rule-based + 60-word dictionary) — type captions without a Sinhala keyboard.
 - **Script sync** — paste your clip script (Singlish or native Sinhala); words are aligned to speech with Needleman–Wunsch global alignment (Dice/Levenshtein scoring) and get exact timings. Singlish input is auto-converted before aligning.
 - **Smart Word Correction** — low-confidence words are flagged amber; **“Listen Again”** replays the exact moment for that word; correct it inline (Enter to save).
-- **Bilingual captions** — one click builds a synchronized English second layer; **NLLB-200-distilled-600M** auto-translation runs in-browser (Sinhala ↔ English), fully editable afterwards.
-- **SRT / VTT / TXT import** (plain scripts distributed evenly; subtitle files timed per cue) and **SRT export / clipboard**, plus **legacy FM-Abhaya SRT export** (Unicode→FM-Abhaya, built from akuruAI/Pandukabhaya's MIT mapping) for CapCut/Premiere setups with the classic Sinhala font.
+- **Bilingual + multi-layer captions** — one click builds a synchronized English second layer; **NLLB-200-distilled-600M** auto-translation runs in-browser (8 languages), fully editable afterwards.
+- **Layer stack** — up to five caption layers (primary → English → three more), bottom-to-top with auto-shrinking scale, in preview and burned-in export.
+- **Gemini polish (your own key)** — optional transcript cleanup for punctuation/spelling/ASR slips via your own Google AI Studio key; requests go browser → Google, the key never leaves your localStorage.
+- **SRT / VTT / TXT import** (plain scripts distributed evenly; subtitle files timed per cue) and **SRT / VTT / TXT export / clipboard**, plus **legacy FM-Abhaya SRT export** (Unicode→FM-Abhaya, built from akuruAI/Pandukabhaya's MIT mapping) for CapCut/Premiere setups with the classic Sinhala font.
 - **Line timing mode** — whole sentence appears at once instead of word-by-word karaoke.
 - **FM-Abhaya-metric typography** via **Abhaya Libre** (OFL) + Noto Serif Sinhala + FM Abhaya if installed locally.
 - **Script & SRT sync**, per-line styling, per-layer language detection (si / en / mixed).

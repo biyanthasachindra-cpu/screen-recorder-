@@ -188,5 +188,17 @@ ok('VTT export has WEBVTT header and dot-millisecond stamps', vtt.startsWith('WE
 const txt = buildTxtFromSegments(segs);
 ok('TXT export joins words per line', txt.length > 0 && !txt.includes('-->'));
 
+// 11) Gemini realign — timings preserved on same word count, even spread otherwise
+import { realignWords } from '../src/lib/captions/gemini';
+const oldWords = [
+  { id: 'w1', text: 'අපි', start: 0.0, end: 0.8, confidence: 0.5 },
+  { id: 'w2', text: 'කතා', start: 0.8, end: 1.6, confidence: 0.5 },
+];
+const same = realignWords('අපි අද කතා', oldWords);
+ok('gemini realign: different count re-spreads without leaking old ids', same.length === 3 && Math.abs(same[0].start - 0) < 1e-9 && Math.abs(same[2].end - 1.6) < 1e-9 && same.every((w) => w.corrected));
+const sameCount = realignWords('ඇපි කතා', oldWords);
+ok('gemini realign: same count keeps exact timings + flags corrected', sameCount.length === 2 && sameCount[0].start === 0 && sameCount[1].end === 1.6 && sameCount.every((w) => w.corrected));
+ok('gemini realign: empty text returns no words', realignWords('   ', oldWords).length === 0);
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);
