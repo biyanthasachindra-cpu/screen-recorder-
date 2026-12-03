@@ -1,7 +1,8 @@
 // Timeline project model operations: splitting, ripple delete, trimming,
 // clip insertion. All operations are pure functions over the project.
 
-import type { ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, Project, SpeedCurveId, TimedOverlay, VideoClip, ZoomKeyframe } from '../../types';
+import type { ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, PipClip, Project, SpeedCurveId, TimedOverlay, VideoClip, ZoomKeyframe } from '../../types';
+import { upsertKeyframe, removeKeyframe, removePropertyKeyframes, type PropertyKeyframe } from './keyframes';
 import { defaultCurves, defaultHsl } from '../fx/colorGrade';
 import { uid } from '../captions/srt';
 
@@ -19,6 +20,7 @@ export function emptyProject(name = 'Untitled Project'): Project {
     captions: [],
     assets: { frames: [] },
     overlays: [],
+    pip: [],
   };
 }
 
@@ -550,5 +552,121 @@ export function updateOverlay(project: Project, overlayId: string, patch: Partia
       };
       return next;
     }),
+  };
+}
+
+// ── PiP clips ───────────────────────────────────────────────────────────────
+
+export function addPipClip(project: Project, clip: Omit<PipClip, 'id'> & { id?: string }): Project {
+  const item: PipClip = {
+    ...clip,
+    rotation: ((clip.rotation ?? 0) % 360 + 360) % 360,
+    id: clip.id ?? uid('pip'),
+    start: Math.max(0, clip.start),
+    end: Math.max(clip.start + 0.1, clip.end),
+    x: Math.min(1, Math.max(0, clip.x)),
+    y: Math.min(1, Math.max(0, clip.y)),
+    scale: Math.min(0.9, Math.max(0.1, clip.scale)),
+    opacity: Math.min(1, Math.max(0, clip.opacity ?? 1)),
+  };
+  return { ...project, pip: [...(project.pip ?? []), item] };
+}
+
+export function removePipClip(project: Project, pipId: string): Project {
+  return { ...project, pip: (project.pip ?? []).filter((c) => c.id !== pipId) };
+}
+
+export function updatePipClip(project: Project, pipId: string, patch: Partial<PipClip>): Project {
+  return {
+    ...project,
+    pip: (project.pip ?? []).map((c) => {
+      if (c.id !== pipId) return c;
+      const start = Math.max(0, patch.start ?? c.start);
+      const next: PipClip = {
+        ...c,
+        ...patch,
+        id: c.id,
+        start,
+        end: Math.max(start + 0.1, patch.end ?? c.end),
+        x: Math.min(1, Math.max(0, patch.x ?? c.x)),
+        y: Math.min(1, Math.max(0, patch.y ?? c.y)),
+        scale: Math.min(0.9, Math.max(0.1, patch.scale ?? c.scale)),
+        opacity: Math.min(1, Math.max(0, patch.opacity ?? c.opacity ?? 1)),
+      };
+      return next;
+    }),
+  };
+}
+
+// ── Keyframe editing ───────────────────────────────────────────────────────
+
+type KeyedItem = { keyframes?: PropertyKeyframe[] };
+
+/** Apply a mutator to the keyframes of either an overlay or a pip clip. */
+export function mutateKeyframes<T extends KeyedItem>(item: T, fn: (kfs: PropertyKeyframe[] | undefined) => PropertyKeyframe[]): T {
+  return { ...item, keyframes: fn(item.keyframes) };
+}
+
+export function addOverlayKeyframe(
+  project: Project,
+  overlayId: string,
+  kf: Omit<PropertyKeyframe, 'id'> & { id?: string },
+): Project {
+  return {
+    ...project,
+    overlays: project.overlays.map((o) =>
+      o.id === overlayId
+        ? mutateKeyframes(o, (kfs) => upsertKeyframe(kfs, { ...kf, id: kf.id ?? uid('kf') }))
+        : o,
+    ),
+  };
+}
+
+export function removeOverlayKeyframe(project: Project, overlayId: string, kfId: string): Project {
+  return {
+    ...project,
+    overlays: project.overlays.map((o) =>
+      o.id === overlayId ? { ...o, keyframes: removeKeyframe(o.keyframes, kfId) } : o,
+    ),
+  };
+}
+
+export function clearOverlayPropertyKeyframes(project: Project, overlayId: string, property: string): Project {
+  return {
+    ...project,
+    overlays: project.overlays.map((o) =>
+      o.id === overlayId ? { ...o, keyframes: removePropertyKeyframes(o.keyframes, property) } : o,
+    ),
+  };
+}
+
+export function addPipKeyframe(
+  project: Project,
+  pipId: string,
+  kf: Omit<PropertyKeyframe, 'id'> & { id?: string },
+): Project {
+  return {
+    ...project,
+    pip: (project.pip ?? []).map((c) =>
+      c.id === pipId
+        ? mutateKeyframes(c, (kfs) => upsertKeyframe(kfs, { ...kf, id: kf.id ?? uid('kf') }))
+        : c,
+    ),
+  };
+}
+
+export function removePipKeyframe(project: Project, pipId: string, kfId: string): Project {
+  return {
+    ...project,
+    pip: (project.pip ?? []).map((c) => (c.id === pipId ? { ...c, keyframes: removeKeyframe(c.keyframes, kfId) } : c)),
+  };
+}
+
+export function clearPipPropertyKeyframes(project: Project, pipId: string, property: string): Project {
+  return {
+    ...project,
+    pip: (project.pip ?? []).map((c) =>
+      c.id === pipId ? { ...c, keyframes: removePropertyKeyframes(c.keyframes, property) } : c,
+    ),
   };
 }

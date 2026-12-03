@@ -13,8 +13,10 @@ import { clipAtTime, clipDuration, sourceTimeForClip, hasSpeedRamp } from '../ti
 import { composeClipFilter } from '../fx/color';
 import { applyChromaKey } from '../fx/chromaKey';
 import { applyColorGrade, hasColorGrade } from '../fx/colorGrade';
-import { drawOverlays } from '../overlays/render';
+import { drawOverlays, drawPipSampled } from '../overlays/render';
 import { prefetchOverlayGifs } from '../overlays/gif';
+import { sampleKeyframes } from '../timeline/keyframes';
+import type { PipClip } from '../../types';
 import { getCachedVoiceover } from '../audio/tts';
 import { getCachedAudioClip } from '../audio/import';
 import { getPersonMask, upscaleMask } from '../recorder/segmenter';
@@ -566,6 +568,50 @@ function drawBackdrop(
   ctx.fillRect(0, 0, width, height);
 }
 
+// ── Picture-in-picture (second video source) ────────────────────────────────
+const pipVideoCache = new Map<string, HTMLVideoElement>();
+
+async function getPipVideo(pip: PipClip): Promise<HTMLVideoElement | null> {
+  const cached = pipVideoCache.get(pip.id);
+  if (cached) return cached;
+  const video = document.createElement('video');
+  video.src = pip.url;
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.addEventListener('loadedmetadata', () => resolve(), { once: true });
+      video.addEventListener('error', () => reject(new Error('pip video failed to load')), { once: true });
+    });
+    pipVideoCache.set(pip.id, video);
+    return video;
+  } catch {
+    return null;
+  }
+}
+
+async function drawPipClips(
+  ctx: CanvasRenderingContext2D,
+  pips: PipClip[],
+  t: number,
+  frameW: number,
+  frameH: number,
+): Promise<void> {
+  for (const pip of pips) {
+    if (t < pip.start || t > pip.end) continue;
+    const video = await getPipVideo(pip);
+    if (!video) continue;
+    const srcT = Math.min(Math.max(0, t - pip.start), Math.max(0, (video.duration || 1) - 0.05));
+    try {
+      await seekVideo(video, srcT);
+    } catch {
+      /* keep the last decoded pip frame */
+    }
+    drawPipSampled(ctx, video, video.videoWidth || 1280, video.videoHeight || 720, pip, t, frameW, frameH);
+  }
+}
+
 function seekVideo(video: HTMLVideoElement, t: number): Promise<void> {
   return new Promise((resolve) => {
     if (Math.abs(video.currentTime - t) < 0.004) {
@@ -854,7 +900,12 @@ async function drawFrame(
     }
   }
 
-  // ── Overlays (stickers / GIFs / shapes) — above video+person, below captions
+  // ── Picture-in-picture (above video+person, below stickers & captions) ──
+  if (project.pip?.length) {
+    await drawPipClips(ctx, project.pip, t, width, height);
+  }
+
+  // ── Overlays (stickers / GIFs / shapes) — above pip, below captions ──
   if (project.overlays?.length) {
     await drawOverlays(ctx, project.overlays, t, width, height);
   }

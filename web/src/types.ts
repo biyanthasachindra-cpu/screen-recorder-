@@ -168,6 +168,16 @@ export type ShapeId =
   | 'burst'
   | 'line';
 
+export type KeyframeEase = 'linear' | 'ease';
+
+export interface PropertyKeyframe {
+  id: string;
+  property: string; // e.g. 'x' | 'y' | 'scale' | 'rotation' | 'opacity'
+  at: number; // timeline seconds
+  value: number;
+  ease?: KeyframeEase;
+}
+
 export interface TimedOverlay {
   id: string;
   kind: 'gif' | 'shape';
@@ -181,6 +191,22 @@ export interface TimedOverlay {
   scale: number; // 0.2..3 — fraction of the frame's smaller side (gif base = 35%)
   rotation: number; // degrees
   flipH?: boolean;
+  opacity?: number; // 0..1, defaults 1
+  keyframes?: PropertyKeyframe[]; // animated x/y/scale/rotation/opacity
+}
+
+export interface PipClip {
+  id: string;
+  name: string;
+  url: string; // object URL — runtime only (not persisted across reloads)
+  start: number; // timeline seconds
+  end: number; // timeline seconds
+  x: number; // 0..1 frame position (centre)
+  y: number; // 0..1 frame position (centre)
+  scale: number; // 0.1..0.9 — fraction of the output frame width
+  rotation?: number; // degrees
+  opacity?: number; // 0..1, defaults 1
+  keyframes?: PropertyKeyframe[]; // animated x/y/scale/rotation/opacity
 }
 
 export interface Project {
@@ -200,6 +226,7 @@ export interface Project {
   voiceover?: VoiceoverCue | null; // AI voiceover cue (PCM kept in a runtime cache)
   audioClip?: ImportedAudioClip | null; // imported audio (PCM kept in a runtime cache)
   overlays: TimedOverlay[]; // stickers / GIFs / shapes on their own timed layer
+  pip: PipClip[]; // picture-in-picture clips on their own timed layer
 }
 
 export type StudioStep = 'record' | 'edit' | 'captions' | 'export' | 'models';

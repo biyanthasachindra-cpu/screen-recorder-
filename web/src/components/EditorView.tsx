@@ -41,10 +41,12 @@ import {
   Spline,
   Puzzle,
   Search,
+  Diamond,
+  MonitorPlay,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
-import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay } from '../lib/timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes } from '../lib/timeline/project';
 import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
 import { CHROMA_PRESETS, CHROMA_DEFAULTS } from '../lib/fx/chromaKey';
 import { HSL_CHANNELS, identityCurve, hasColorGrade, applyColorGrade, isHslNeutral } from '../lib/fx/colorGrade';
@@ -52,7 +54,9 @@ import type { ClipHsl } from '../types';
 import CurveEditor from './CurveEditor';
 import { SHAPES, shapeThumbnail, SHAPE_DEFAULT_COLOR } from '../lib/overlays/shapes';
 import { readGiphyKey, writeGiphyKey, searchGiphyStickers, GiphyError, type GiphySticker } from '../lib/overlays/giphy';
-import { drawOverlays } from '../lib/overlays/render';
+import { drawOverlays, drawPipSampled } from '../lib/overlays/render';
+import { sampleKeyframes, hasPropertyKeyframes } from '../lib/timeline/keyframes';
+import KeyframePanel from './KeyframePanel';
 import { removeSilences } from '../lib/timeline/silenceCut';
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
@@ -590,6 +594,10 @@ export default function EditorView() {
   const [giphyKeyInput, setGiphyKeyInput] = useState(() => readGiphyKey());
   const [giphyKeySaved, setGiphyKeySaved] = useState(() => Boolean(readGiphyKey()));
   const overlayDragRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
+  const pipPreviewCacheRef = useRef(new Map<string, HTMLVideoElement>());
+  const pipDragRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
+  const pipFileRef = useRef<HTMLInputElement | null>(null);
+  const [selectedPipId, setSelectedPipId] = useState<string | null>(null);
   const shapeThumbs = useMemo(() => Object.fromEntries(SHAPES.map((s) => [s.id, shapeThumbnail(s.id, SHAPE_DEFAULT_COLOR, 40)])) as Record<string, string | null>, []);
 
   const wrapperClipPath = activeTransition?.kind === 'wipe' ? `inset(0 ${(1 - transitionProgress) * 100}% 0 0)` : undefined;
@@ -642,7 +650,7 @@ export default function EditorView() {
   }, [gradeNeeded, playing, activeClip?.id, clipFilterStr]);
 
   // ── Overlays (stickers/GIFs/shapes): preview canvas + drag handling ───────
-  const hasOverlays = project.overlays.length > 0;
+  const hasOverlays = project.overlays.length > 0 || (project.pip ?? []).length > 0;
   useEffect(() => {
     if (!hasOverlays) return;
     let raf = 0;
@@ -669,7 +677,36 @@ export default function EditorView() {
       ctx.save();
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, w, h);
-      void drawOverlays(ctx, project.overlays, tRef.current, w, h, { selectedId: selectedOverlayId, highlight: true }).finally(() => {
+      // PiP clips first (below stickers, above the video) — same order as export
+      const tt = tRef.current;
+      for (const pip of project.pip ?? []) {
+        if (tt < pip.start || tt > pip.end) continue;
+        const cache = pipPreviewCacheRef.current;
+        let v = cache.get(pip.id);
+        if (!v) {
+          v = document.createElement('video');
+          v.src = pip.url;
+          v.muted = true;
+          v.playsInline = true;
+          v.loop = true;
+          v.preload = 'auto';
+          cache.set(pip.id, v);
+        }
+        if (playing) {
+          if (v.paused) {
+            const srcT = Math.max(0, tt - pip.start);
+            if (Math.abs(v.currentTime - srcT) > 0.35) v.currentTime = srcT;
+            void v.play().catch(() => {});
+          }
+        } else {
+          const srcT = Math.min(Math.max(0, tt - pip.start), Math.max(0, (v.duration || pip.end - pip.start || 1) - 0.05));
+          if (Math.abs(v.currentTime - srcT) > 0.08) v.currentTime = srcT;
+        }
+        if (v.readyState >= 2) {
+          drawPipSampled(ctx, v, v.videoWidth || 1280, v.videoHeight || 720, pip, tt, w, h, { selectedId: selectedPipId, highlight: true });
+        }
+      }
+      void drawOverlays(ctx, project.overlays, tt, w, h, { selectedId: selectedOverlayId, highlight: true }).finally(() => {
         ctx.restore();
         busy = false;
       });
@@ -677,7 +714,22 @@ export default function EditorView() {
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasOverlays, project.overlays, selectedOverlayId]);
+  }, [hasOverlays, project.overlays, project.pip, selectedOverlayId, selectedPipId, playing]);
+
+  useEffect(() => {
+    for (const pip of project.pip ?? []) {
+      const v = pipPreviewCacheRef.current.get(pip.id);
+      if (!v) continue;
+      if (playing) {
+        const srcT = Math.max(0, tRef.current - pip.start);
+        if (Math.abs(v.currentTime - srcT) > 0.3) v.currentTime = srcT;
+        void v.play().catch(() => {});
+      } else {
+        v.pause();
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing]);
 
   const stageFraction = (e: React.PointerEvent) => {
     const rect = stageRef.current!.getBoundingClientRect();
@@ -693,36 +745,102 @@ export default function EditorView() {
     const base = Math.min(w, h);
     for (let i = project.overlays.length - 1; i >= 0; i--) {
       const o = project.overlays[i];
-      const size = Math.max(12, o.scale * 0.3 * base);
-      const halfW = (o.kind === 'gif' ? size : size) / 2 + 8;
+      const t = tRef.current;
+      const size = Math.max(12, sampleKeyframes(o.keyframes, 'scale', t, o.scale) * 0.3 * base);
+      const half = size / 2 + 8;
       const halfH = (o.kind === 'gif' ? size * 0.85 : size) / 2 + 8;
-      if (Math.abs(fx * w - o.x * w) <= halfW && Math.abs(fy * h - o.y * h) <= halfH) return o;
+      const cx = sampleKeyframes(o.keyframes, 'x', t, o.x) * w;
+      const cy = sampleKeyframes(o.keyframes, 'y', t, o.y) * h;
+      if (Math.abs(fx * w - cx) <= half && Math.abs(fy * h - cy) <= halfH) return o;
+    }
+    return null;
+  };
+
+  const hitPip = (fx: number, fy: number, w: number, h: number) => {
+    const t = tRef.current;
+    for (let i = (project.pip ?? []).length - 1; i >= 0; i--) {
+      const p = project.pip[i];
+      if (t < p.start || t > p.end) continue;
+      const v = pipPreviewCacheRef.current.get(p.id);
+      const aspect = v && v.videoWidth > 0 && v.videoHeight > 0 ? v.videoWidth / v.videoHeight : 16 / 9;
+      const pipW = p.scale * w;
+      const pipH = pipW / aspect;
+      const cx = sampleKeyframes(p.keyframes, 'x', t, p.x) * w;
+      const cy = sampleKeyframes(p.keyframes, 'y', t, p.y) * h;
+      if (Math.abs(fx * w - cx) <= pipW / 2 + 6 && Math.abs(fy * h - cy) <= pipH / 2 + 6) return p;
     }
     return null;
   };
 
   const onOverlayPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const { fx, fy, w, h } = stageFraction(e);
-    const hit = hitOverlay(fx, fy, w, h);
-    if (hit) {
-      setSelectedOverlayId(hit.id);
-      overlayDragRef.current = { id: hit.id, dx: hit.x - fx, dy: hit.y - fy };
+    const overlayHit = hitOverlay(fx, fy, w, h);
+    if (overlayHit) {
+      setSelectedOverlayId(overlayHit.id);
+      setSelectedPipId(null);
+      const t = tRef.current;
+      overlayDragRef.current = {
+        id: overlayHit.id,
+        dx: sampleKeyframes(overlayHit.keyframes, 'x', t, overlayHit.x) - fx,
+        dy: sampleKeyframes(overlayHit.keyframes, 'y', t, overlayHit.y) - fy,
+      };
+      (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
+      e.stopPropagation();
+      return;
+    }
+    const pipHit = hitPip(fx, fy, w, h);
+    if (pipHit) {
+      setSelectedPipId(pipHit.id);
+      setSelectedOverlayId(null);
+      const t = tRef.current;
+      pipDragRef.current = {
+        id: pipHit.id,
+        dx: sampleKeyframes(pipHit.keyframes, 'x', t, pipHit.x) - fx,
+        dy: sampleKeyframes(pipHit.keyframes, 'y', t, pipHit.y) - fy,
+      };
       (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
       e.stopPropagation();
     }
   };
 
+  // Keyframe-aware position write: if the property is keyed, drop a keyframe
+  // at the playhead instead of moving the static value (CapCut behaviour).
+  const writeKeyedPosition = (kind: 'overlay' | 'pip', id: string, nx: number, ny: number) => {
+    mutateProject((p) => {
+      const t = tRef.current;
+      const item = kind === 'overlay' ? p.overlays.find((o) => o.id === id) : (p.pip ?? []).find((c) => c.id === id);
+      if (!item) return p;
+      const hasX = hasPropertyKeyframes(item.keyframes, 'x');
+      const hasY = hasPropertyKeyframes(item.keyframes, 'y');
+      let np = p;
+      if (hasX) np = kind === 'overlay' ? addOverlayKeyframe(np, id, { property: 'x', at: t, value: nx }) : addPipKeyframe(np, id, { property: 'x', at: t, value: nx });
+      else np = kind === 'overlay' ? updateOverlay(np, id, { x: nx }) : updatePipClip(np, id, { x: nx });
+      if (hasY) np = kind === 'overlay' ? addOverlayKeyframe(np, id, { property: 'y', at: t, value: ny }) : addPipKeyframe(np, id, { property: 'y', at: t, value: ny });
+      else np = kind === 'overlay' ? updateOverlay(np, id, { y: ny }) : updatePipClip(np, id, { y: ny });
+      return np;
+    }, false);
+  };
+
   const onOverlayPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const drag = overlayDragRef.current;
-    if (!drag) return;
     const { fx, fy } = stageFraction(e);
-    const nx = Math.min(1, Math.max(0, fx + drag.dx));
-    const ny = Math.min(1, Math.max(0, fy + drag.dy));
-    mutateProject((p) => updateOverlay(p, drag.id, { x: nx, y: ny }), false);
+    const drag = overlayDragRef.current;
+    if (drag) {
+      const nx = Math.min(1, Math.max(0, fx + drag.dx));
+      const ny = Math.min(1, Math.max(0, fy + drag.dy));
+      writeKeyedPosition('overlay', drag.id, nx, ny);
+      return;
+    }
+    const pipDrag = pipDragRef.current;
+    if (pipDrag) {
+      const nx = Math.min(1, Math.max(0, fx + pipDrag.dx));
+      const ny = Math.min(1, Math.max(0, fy + pipDrag.dy));
+      writeKeyedPosition('pip', pipDrag.id, nx, ny);
+    }
   };
 
   const onOverlayPointerUp = () => {
     overlayDragRef.current = null;
+    pipDragRef.current = null;
   };
 
   const addStickerOverlay = (sticker: GiphySticker) => {
@@ -737,6 +855,60 @@ export default function EditorView() {
       addOverlay(p, { kind: 'shape', shape, color: SHAPE_DEFAULT_COLOR, start: tRef.current, end: tRef.current + 3, x: 0.5, y: 0.35, scale: 0.55, rotation: 0 }),
     );
     toast('success', 'Shape added at the playhead');
+  };
+
+  // Keyframe-aware scalar write for overlay/pip sliders (CapCut diamond rules)
+  const writeKeyedValue = (kind: 'overlay' | 'pip', id: string, prop: 'x' | 'y' | 'scale' | 'rotation' | 'opacity', value: number) => {
+    mutateProject((p) => {
+      const item = kind === 'overlay' ? p.overlays.find((o) => o.id === id) : (p.pip ?? []).find((c) => c.id === id);
+      if (!item) return p;
+      const tNow = tRef.current;
+      if (hasPropertyKeyframes(item.keyframes, prop)) {
+        return kind === 'overlay' ? addOverlayKeyframe(p, id, { property: prop, at: tNow, value }) : addPipKeyframe(p, id, { property: prop, at: tNow, value });
+      }
+      return kind === 'overlay' ? updateOverlay(p, id, { [prop]: value }) : updatePipClip(p, id, { [prop]: value });
+    }, false);
+  };
+
+  const togglePropertyKeyframe = (kind: 'overlay' | 'pip', id: string, prop: 'x' | 'y' | 'scale' | 'rotation' | 'opacity') => {
+    mutateProject((p) => {
+      const item = kind === 'overlay' ? p.overlays.find((o) => o.id === id) : (p.pip ?? []).find((c) => c.id === id);
+      if (!item) return p;
+      const tNow = tRef.current;
+      if (hasPropertyKeyframes(item.keyframes, prop)) {
+        return kind === 'overlay' ? clearOverlayPropertyKeyframes(p, id, prop) : clearPipPropertyKeyframes(p, id, prop);
+      }
+      const base = prop === 'opacity' ? item.opacity ?? 1 : prop === 'x' ? item.x : prop === 'y' ? item.y : prop === 'scale' ? item.scale : item.rotation ?? 0;
+      const current = sampleKeyframes(item.keyframes, prop, tNow, base);
+      return kind === 'overlay' ? addOverlayKeyframe(p, id, { property: prop, at: tNow, value: current }) : addPipKeyframe(p, id, { property: prop, at: tNow, value: current });
+    });
+  };
+
+  const importPipFile = (file: File) => {
+    const url = URL.createObjectURL(file);
+    const probe = document.createElement('video');
+    probe.preload = 'metadata';
+    probe.src = url;
+    probe.onloadedmetadata = () => {
+      const dur = Math.min(Math.max(1, probe.duration || 6), 60);
+      mutateProject((p) =>
+        addPipClip(p, {
+          name: file.name.replace(/\.[^.]+$/, ''),
+          url,
+          start: tRef.current,
+          end: tRef.current + dur,
+          x: 0.78,
+          y: 0.25,
+          scale: 0.32,
+          opacity: 1,
+        }),
+      );
+      toast('success', 'PiP added at the playhead — drag it in the preview');
+    };
+    probe.onerror = () => {
+      URL.revokeObjectURL(url);
+      toast('error', 'Could not read that video file');
+    };
   };
 
   const runStickerSearch = async () => {
@@ -1500,18 +1672,32 @@ export default function EditorView() {
                     style={{ fontSize: 10.5, width: 56, padding: '2px 4px', borderRadius: 4, border: '1px solid var(--border-strong)', background: 'var(--panel)', color: 'var(--text)' }} />
                 </div>
                 {([
-                  { key: 'x' as const, label: 'X', min: 0, max: 1, step: 0.01 },
-                  { key: 'y' as const, label: 'Y', min: 0, max: 1, step: 0.01 },
-                  { key: 'scale' as const, label: 'Scale', min: 0.2, max: 3, step: 0.05 },
-                  { key: 'rotation' as const, label: 'Rotate°', min: -180, max: 180, step: 1 },
-                ]).map(({ key, label, min, max, step }) => (
-                  <div key={key} style={{ display: 'grid', gridTemplateColumns: '44px 1fr 34px', gap: 8, alignItems: 'center', marginTop: 4 }}>
-                    <span className="dim" style={{ fontSize: 9.5 }}>{label}</span>
-                    <input type="range" min={min} max={max} step={step} value={ov[key]} aria-label={`Overlay ${label}`}
-                      onChange={(e) => mutateProject((p) => updateOverlay(p, ov.id, { [key]: Number(e.target.value) }), false)} />
-                    <span style={{ fontSize: 9.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{key === 'rotation' ? Math.round(ov[key]) : Number(ov[key]).toFixed(2)}</span>
-                  </div>
-                ))}
+                  { key: 'x' as const, label: 'X', min: 0, max: 1, step: 0.01, fmt: (v: number) => v.toFixed(2) },
+                  { key: 'y' as const, label: 'Y', min: 0, max: 1, step: 0.01, fmt: (v: number) => v.toFixed(2) },
+                  { key: 'scale' as const, label: 'Scale', min: 0.2, max: 3, step: 0.05, fmt: (v: number) => v.toFixed(2) },
+                  { key: 'rotation' as const, label: 'Rotate°', min: 0, max: 360, step: 1, fmt: (v: number) => String(Math.round(v)) },
+                  { key: 'opacity' as const, label: 'Opacity', min: 0, max: 1, step: 0.01, fmt: (v: number) => `${Math.round(v * 100)}%` },
+                ]).map(({ key, label, min, max, step, fmt }) => {
+                  const baseFallback = key === 'opacity' ? ov.opacity ?? 1 : key === 'x' ? ov.x : key === 'y' ? ov.y : key === 'scale' ? ov.scale : ov.rotation;
+                  const value = sampleKeyframes(ov.keyframes, key, t, baseFallback);
+                  const keyed = hasPropertyKeyframes(ov.keyframes, key);
+                  return (
+                    <div key={key} style={{ display: 'grid', gridTemplateColumns: '44px 1fr 40px 20px', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                      <span className="dim" style={{ fontSize: 9.5 }}>{label}</span>
+                      <input type="range" min={min} max={max} step={step} value={value} aria-label={`Overlay ${label}`}
+                        onChange={(e) => writeKeyedValue('overlay', ov.id, key, Number(e.target.value))} />
+                      <span style={{ fontSize: 9.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{fmt(value)}</span>
+                      <KeyDiamond active={keyed} onToggle={() => togglePropertyKeyframe('overlay', ov.id, key)} label={`Key ${label} at playhead`} />
+                    </div>
+                  );
+                })}
+                <KeyframePanel
+                  keyframes={ov.keyframes}
+                  playhead={t}
+                  onSeek={seek}
+                  onRemove={(id) => mutateProject((p) => removeOverlayKeyframe(p, ov.id, id))}
+                  onClearProperty={(prop) => mutateProject((p) => clearOverlayPropertyKeyframes(p, ov.id, prop))}
+                />
                 {ov.kind === 'shape' && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
                     <span className="dim" style={{ fontSize: 9.5 }}>Colour</span>
@@ -1527,6 +1713,90 @@ export default function EditorView() {
           {project.overlays.length === 0 && (
             <p className="faint" style={{ fontSize: 9, marginTop: 6, lineHeight: 1.4 }}>Overlays appear above the video and below captions, and render in export exactly as previewed.</p>
           )}
+        </div>
+
+        {/* PiP — picture-in-picture second video */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><MonitorPlay size={12} /> PiP <span style={{ color: 'var(--text-faint)' }}>· picture-in-picture</span></div>
+          <input
+            ref={pipFileRef}
+            type="file"
+            accept="video/*"
+            style={{ display: 'none' }}
+            aria-hidden
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) importPipFile(f); e.target.value = ''; }}
+          />
+          <button className="btn btn-sm btn-ghost btn-block" onClick={() => pipFileRef.current?.click()} style={{ marginBottom: 6 }}>
+            Import PiP video…
+          </button>
+          {(project.pip ?? []).map((pip) => (
+            <div
+              key={pip.id}
+              onClick={() => { setSelectedPipId(pip.id); setSelectedOverlayId(null); }}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { setSelectedPipId(pip.id); setSelectedOverlayId(null); } }}
+              style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, padding: '5px 8px', borderRadius: 6, border: '1px solid', borderColor: selectedPipId === pip.id ? 'var(--gold-border)' : 'var(--border-strong)', background: selectedPipId === pip.id ? 'rgba(245,197,24,0.08)' : 'var(--panel-2)', cursor: 'pointer', marginBottom: 4 }}
+            >
+              <MonitorPlay size={11} color="#6fa8ff" style={{ flexShrink: 0 }} />
+              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pip.name}</span>
+              <span className="dim" style={{ fontSize: 9, fontVariantNumeric: 'tabular-nums' }}>{pip.start.toFixed(1)}–{pip.end.toFixed(1)}s</span>
+              <button className="icon-toggle" style={{ width: 20, height: 20 }} onClick={(e) => { e.stopPropagation(); URL.revokeObjectURL(pip.url); mutateProject((p) => removePipClip(p, pip.id)); if (selectedPipId === pip.id) setSelectedPipId(null); }} title="Remove PiP clip" aria-label="Remove PiP clip">
+                <Trash2 size={11} />
+              </button>
+            </div>
+          ))}
+          {(() => {
+            const pip = selectedPipId ? (project.pip ?? []).find((c) => c.id === selectedPipId) ?? null : null;
+            if (!pip) return (project.pip ?? []).length === 0 ? <p className="faint" style={{ fontSize: 9, lineHeight: 1.4 }}>A second video composited above your recording — webcam, slides, b-roll. Drag it in the preview; export matches exactly.</p> : null;
+            return (
+              <div style={{ marginTop: 6, border: '1px solid var(--gold-border)', borderRadius: 10, padding: 8, background: 'var(--panel-2)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <span style={{ fontSize: 10.5, fontWeight: 700 }}>PiP clip</span>
+                  <button className="icon-toggle" style={{ width: 22, height: 22 }} onClick={() => { URL.revokeObjectURL(pip.url); mutateProject((p) => removePipClip(p, pip.id)); setSelectedPipId(null); }} title="Remove PiP" aria-label="Remove PiP">
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr auto 1fr', gap: '4px 8px', alignItems: 'center' }}>
+                  <span className="dim" style={{ fontSize: 9.5 }}>Start</span>
+                  <input type="number" step={0.1} min={0} value={pip.start.toFixed(1)} aria-label="PiP start (s)"
+                    onChange={(e) => mutateProject((p) => updatePipClip(p, pip.id, { start: Number(e.target.value) }))}
+                    style={{ fontSize: 10.5, width: 54, padding: '2px 4px', borderRadius: 4, border: '1px solid var(--border-strong)', background: 'var(--panel)', color: 'var(--text)' }} />
+                  <span className="dim" style={{ fontSize: 9.5 }}>End</span>
+                  <input type="number" step={0.1} min={0} value={pip.end.toFixed(1)} aria-label="PiP end (s)"
+                    onChange={(e) => mutateProject((p) => updatePipClip(p, pip.id, { end: Number(e.target.value) }))}
+                    style={{ fontSize: 10.5, width: 54, padding: '2px 4px', borderRadius: 4, border: '1px solid var(--border-strong)', background: 'var(--panel)', color: 'var(--text)' }} />
+                </div>
+                {([
+                  { key: 'x' as const, label: 'X', min: 0, max: 1, step: 0.01, fmt: (v: number) => v.toFixed(2) },
+                  { key: 'y' as const, label: 'Y', min: 0, max: 1, step: 0.01, fmt: (v: number) => v.toFixed(2) },
+                  { key: 'scale' as const, label: 'Size', min: 0.1, max: 0.9, step: 0.01, fmt: (v: number) => `${Math.round(v * 100)}%` },
+                  { key: 'rotation' as const, label: 'Rotate°', min: 0, max: 360, step: 1, fmt: (v: number) => String(Math.round(v)) },
+                  { key: 'opacity' as const, label: 'Opacity', min: 0, max: 1, step: 0.01, fmt: (v: number) => `${Math.round(v * 100)}%` },
+                ]).map(({ key, label, min, max, step, fmt }) => {
+                  const baseFallback = key === 'opacity' ? pip.opacity ?? 1 : key === 'x' ? pip.x : key === 'y' ? pip.y : key === 'scale' ? pip.scale : pip.rotation ?? 0;
+                  const value = sampleKeyframes(pip.keyframes, key, t, baseFallback);
+                  const keyed = hasPropertyKeyframes(pip.keyframes, key);
+                  return (
+                    <div key={key} style={{ display: 'grid', gridTemplateColumns: '44px 1fr 40px 20px', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                      <span className="dim" style={{ fontSize: 9.5 }}>{label}</span>
+                      <input type="range" min={min} max={max} step={step} value={value} aria-label={`PiP ${label}`}
+                        onChange={(e) => writeKeyedValue('pip', pip.id, key, Number(e.target.value))} />
+                      <span style={{ fontSize: 9.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{fmt(value)}</span>
+                      <KeyDiamond active={keyed} onToggle={() => togglePropertyKeyframe('pip', pip.id, key)} label={`Key ${label} at playhead`} />
+                    </div>
+                  );
+                })}
+                <KeyframePanel
+                  keyframes={pip.keyframes}
+                  playhead={t}
+                  onSeek={seek}
+                  onRemove={(id) => mutateProject((p) => removePipKeyframe(p, pip.id, id))}
+                  onClearProperty={(prop) => mutateProject((p) => clearPipPropertyKeyframes(p, pip.id, prop))}
+                />
+              </div>
+            );
+          })()}
         </div>
 
         {/* Imported audio — music / recordings mixed into preview + export */}
@@ -1883,6 +2153,37 @@ export default function EditorView() {
               </div>
             </div>
 
+            {/* PiP & Elements lane */}
+            {((project.pip ?? []).length > 0 || project.overlays.length > 0) && (
+              <div className="track-row" style={{ height: 34 }}>
+                <div className="track-label" style={{ display: 'flex', alignItems: 'center', gap: 4 }}><MonitorPlay size={11} /> PiP/Elem</div>
+                <div className="track-lane">
+                  {(project.pip ?? []).map((pip) => (
+                    <button
+                      key={pip.id}
+                      className="sfx-marker"
+                      style={{ position: 'absolute', left: pip.start * pxPerSec, width: Math.max(16, (pip.end - pip.start) * pxPerSec), height: 20, top: 6, borderColor: selectedPipId === pip.id ? 'var(--gold)' : 'rgba(111,168,255,0.45)', background: 'rgba(111,168,255,0.15)', color: '#8db8ff', display: 'flex', alignItems: 'center', gap: 4, padding: '0 6px', fontSize: 8.5, borderRadius: 5, overflow: 'hidden', whiteSpace: 'nowrap' }}
+                      title={`PiP — ${pip.name} (${pip.start.toFixed(1)}s → ${pip.end.toFixed(1)}s)`}
+                      onClick={() => { setSelectedPipId(pip.id); setSelectedOverlayId(null); }}
+                    >
+                      <MonitorPlay size={10} /> {pip.name.slice(0, 16)}
+                    </button>
+                  ))}
+                  {project.overlays.map((ov) => (
+                    <button
+                      key={ov.id}
+                      className="sfx-marker"
+                      style={{ position: 'absolute', left: ov.start * pxPerSec, width: Math.max(10, (ov.end - ov.start) * pxPerSec), height: 20, top: 6, borderColor: selectedOverlayId === ov.id ? 'var(--gold)' : 'rgba(245,197,24,0.35)', background: 'rgba(245,197,24,0.12)', color: 'var(--gold)', display: 'flex', alignItems: 'center', gap: 4, padding: '0 6px', fontSize: 8.5, borderRadius: 5, overflow: 'hidden', whiteSpace: 'nowrap' }}
+                      title={`${ov.kind === 'gif' ? 'Sticker' : ov.shape} (${ov.start.toFixed(1)}s → ${ov.end.toFixed(1)}s)`}
+                      onClick={() => { setSelectedOverlayId(ov.id); setSelectedPipId(null); }}
+                    >
+                      <Puzzle size={10} /> {ov.kind === 'gif' ? 'GIF' : ov.shape}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Caption lane */}
             <div className="track-row" style={{ height: 46 }}>
               <div className="track-label">Captions</div>
@@ -1948,6 +2249,22 @@ export default function EditorView() {
         </div>
       </div>
     </div>
+  );
+}
+
+function KeyDiamond({ active, onToggle, label }: { active: boolean; onToggle: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      className="icon-toggle"
+      style={{ width: 20, height: 20, color: active ? 'var(--gold)' : 'var(--text-faint)' }}
+      onClick={onToggle}
+      title={label}
+      aria-pressed={active}
+      aria-label={label}
+    >
+      <Diamond size={11} fill={active ? 'var(--gold)' : 'none'} strokeWidth={2} />
+    </button>
   );
 }
 

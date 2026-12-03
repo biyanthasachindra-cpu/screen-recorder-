@@ -12,6 +12,8 @@ import { estimateF0, segmentFeatures, clusterTwoSpeakers, assignSpeakers } from 
 import { buildCurveLut, applyColorGrade, hasColorGrade, defaultCurves, defaultHsl, identityCurve } from '../src/lib/fx/colorGrade';
 import { decodeGifRaw, frameIndexAt } from '../src/lib/overlays/gif';
 import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
+import { sampleKeyframes, upsertKeyframe, removeKeyframe, hasPropertyKeyframes } from '../src/lib/timeline/keyframes';
+import { addPipClip, updatePipClip, removePipClip, addOverlayKeyframe, removeOverlayKeyframe } from '../src/lib/timeline/project';
 import { setChromaKey } from '../src/lib/timeline/project';
 import { pcm16ToFloat32, base64ToBytes, GEMINI_VOICES, TTS_SAMPLE_RATE } from '../src/lib/audio/tts';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
@@ -301,6 +303,38 @@ const shortened = updateOverlay(withOv, ovId, { end: 0.5 });
 ok('overlay end never drops below start + 0.1', shortened.overlays[0].end >= shortened.overlays[0].start + 0.1);
 const removed = removeOverlay(withOv, ovId);
 ok('removeOverlay drops the overlay', removed.overlays.length === 0);
+
+// 5k) Keyframes + PiP
+ok('sampleKeyframes falls back when empty', sampleKeyframes(undefined, 'x', 1, 0.5) === 0.5);
+const kfs = [
+  { id: 'k1', property: 'x', at: 1, value: 0.2 },
+  { id: 'k2', property: 'x', at: 3, value: 0.8 },
+];
+ok('sampleKeyframes interpolates linearly', Math.abs(sampleKeyframes(kfs, 'x', 2, 0) - 0.5) < 1e-6);
+ok('sampleKeyframes clamps before first and after last', sampleKeyframes(kfs, 'x', 0, 0) === 0.2 && sampleKeyframes(kfs, 'x', 99, 0) === 0.8);
+ok('sampleKeyframes eases with smoothstep', Math.abs(sampleKeyframes([{ ...kfs[0], ease: 'ease' as const }, kfs[1]], 'x', 2, 0) - 0.5) < 1e-6 && sampleKeyframes([{ ...kfs[0], ease: 'ease' as const }, kfs[1]], 'x', 1.5, 0) < 0.35);
+const eased = upsertKeyframe([{ id: 'a', property: 'y', at: 1, value: 0.9 }, { id: 'b', property: 'x', at: 1, value: 0.1 }], { id: 'c', property: 'x', at: 2, value: 0.7 });
+ok('upsertKeyframe inserts sorted per property', eased.filter((k) => k.property === 'x').map((k) => k.at).join() === '1,2' && hasPropertyKeyframes(eased, 'x'));
+const upserted = upsertKeyframe(kfs, { id: 'k2b', property: 'x', at: 3.01, value: 0.9 });
+ok('upsertKeyframe replaces a nearby keyframe in place', upserted.length === 2 && upserted.find((k) => k.property === 'x' && k.at === 3)!.value === 0.9);
+const afterRemove = removeKeyframe(kfs, 'k1');
+ok('removeKeyframe deletes the keyframe', afterRemove.length === 1 && afterRemove[0].property === 'x');
+const keyedProject = (() => {
+  let p = addOverlay(emptyProject('kf'), { kind: 'shape', shape: 'star', start: 0, end: 5, x: 0.2, y: 0.5, scale: 0.5, rotation: 0 });
+  const id = p.overlays[0].id;
+  p = addOverlayKeyframe(p, id, { property: 'x', at: 1, value: 0.2 });
+  p = addOverlayKeyframe(p, id, { property: 'x', at: 3, value: 0.8 });
+  return { p, id };
+})();
+ok('addOverlayKeyframe stores keyframes on the overlay', keyedProject.p.overlays[0].keyframes!.length === 2);
+const deKeyed = removeOverlayKeyframe(keyedProject.p, keyedProject.id, keyedProject.p.overlays[0].keyframes![0].id);
+ok('removeOverlayKeyframe deletes one keyframe', deKeyed.overlays[0].keyframes!.length === 1);
+const pipP = addPipClip(emptyProject('pip'), { name: 'webcam', url: 'blob:pip', start: 1, end: 8, x: 0.8, y: 0.2, scale: 0.3 });
+const pipId = pipP.pip[0].id;
+ok('addPipClip stores and clamps the pip clip', pipP.pip.length === 1 && pipP.pip[0].scale === 0.3 && pipP.pip[0].end === 8);
+const pipMoved = updatePipClip(pipP, pipId, { x: 1.5, scale: 0.02, end: 0.5 });
+ok('updatePipClip clamps placement and end', pipMoved.pip[0].x === 1 && pipMoved.pip[0].scale === 0.1 && pipMoved.pip[0].end >= pipMoved.pip[0].start + 0.1);
+ok('removePipClip drops the pip clip', removePipClip(pipP, pipId).pip.length === 0);
 ok('TTS sample rate is 24kHz', TTS_SAMPLE_RATE === 24000);
 
 // 6) Surprise Me
