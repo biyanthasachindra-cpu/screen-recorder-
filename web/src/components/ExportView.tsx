@@ -381,6 +381,7 @@ export default function ExportView() {
           <div><span>Transitions</span><span>{project.transitions.length}</span></div>
           <div><span>Sound effects</span><span>{project.sfx.length}</span></div>
           <div><span>AI voiceover</span><span>{project.voiceover ? `${GEMINI_VOICES.find((v) => v.id === project.voiceover?.voice)?.id ?? project.voiceover.voice} @ ${project.voiceover.at.toFixed(1)}s · ${project.voiceover.duration.toFixed(1)}s (mixed in)` : 'none'}</span></div>
+          <div><span>Imported audio</span><span>{project.audioClip ? `${project.audioClip.name} @ ${project.audioClip.at.toFixed(1)}s · ${Math.round(project.audioClip.gain * 100)}% gain (mixed in)` : 'none'}</span></div>
           <div><span>Frames captured</span><span>{project.assets.frames.length}</span></div>
           <div><span>AI effects</span><span style={{ textAlign: 'right' }}>{[exportSettings.greenScreen && 'green screen', exportSettings.textBehindPerson && 'text-behind-person', exportSettings.blurBackground && 'blur bg', exportSettings.burnCaptions && 'burned captions'].filter(Boolean).join(' · ') || 'none'}</span></div>
           <div><span>Person segmentation</span><span style={{ textAlign: 'right' }}>bundled offline (MediaPipe)</span></div>

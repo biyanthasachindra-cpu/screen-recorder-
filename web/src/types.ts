@@ -52,6 +52,14 @@ export interface CropRect {
 
 export type SpeedCurveId = 'none' | 'flashIn' | 'flashOut' | 'hero' | 'montage' | 'jump' | 'bullet';
 
+export interface ImportedAudioClip {
+  id: string;
+  name: string;
+  at: number; // timeline seconds where the clip starts
+  duration: number;
+  gain: number; // 0..1.5
+}
+
 export interface VoiceoverCue {
   id: string;
   text: string;
@@ -122,6 +130,7 @@ export interface Project {
   cursorTrack?: CursorSample[];
   markers?: number[]; // timeline positions (seconds) laid by the user
   voiceover?: VoiceoverCue | null; // AI voiceover cue (PCM kept in a runtime cache)
+  audioClip?: ImportedAudioClip | null; // imported audio (PCM kept in a runtime cache)
 }
 
 export type StudioStep = 'record' | 'edit' | 'captions' | 'export' | 'models';

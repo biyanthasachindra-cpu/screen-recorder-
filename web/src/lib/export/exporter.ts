@@ -12,6 +12,7 @@ import { sampleZooms } from '../fx/autoZoom';
 import { clipAtTime, clipDuration, sourceTimeForClip, hasSpeedRamp } from '../timeline/project';
 import { composeClipFilter } from '../fx/color';
 import { getCachedVoiceover } from '../audio/tts';
+import { getCachedAudioClip } from '../audio/import';
 import { getPersonMask, upscaleMask } from '../recorder/segmenter';
 import { drawCaptionSegment } from './renderCaption';
 import { playSfx, getSharedAudioContext, type SfxName } from '../audio/sfx';
@@ -154,6 +155,22 @@ export async function exportVideo(
   gain.connect(mediaDest);
   gain.connect(audioCtx.destination);
 
+  // ── Imported audio clip — mixed into the export audio ───────────────────
+  let audioClipSource: AudioBufferSourceNode | null = null;
+  if (project.audioClip) {
+    const clipBuffer = getCachedAudioClip(project.audioClip.id);
+    if (clipBuffer) {
+      audioClipSource = audioCtx.createBufferSource();
+      audioClipSource.buffer = clipBuffer;
+      const clipGain = audioCtx.createGain();
+      clipGain.gain.value = project.audioClip.gain;
+      audioClipSource.connect(clipGain).connect(mediaDest);
+      audioClipSource.start(audioCtx.currentTime + 0.05 + project.audioClip.at);
+    } else {
+      console.warn('[export] imported audio has no cached PCM (page was reloaded?) — exporting without it');
+    }
+  }
+
   // ── AI voiceover (Gemini TTS) — cue rendered into the audio mix ─────────
   let voiceoverSource: AudioBufferSourceNode | null = null;
   if (project.voiceover) {
@@ -247,6 +264,7 @@ export async function exportVideo(
   sourceVideo.pause();
   try { musicSource?.stop(); } catch { /* already ended */ }
   try { voiceoverSource?.stop(); } catch { /* already ended */ }
+  try { audioClipSource?.stop(); } catch { /* already ended */ }
   elementSource.disconnect();
   onProgress?.({ phase: 'finalizing', progress: 0.995, elapsedSec: (performance.now() - startedAt) / 1000 });
   if (recorder.state !== 'inactive') recorder.stop();

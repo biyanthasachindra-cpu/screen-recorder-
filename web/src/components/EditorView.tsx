@@ -33,6 +33,8 @@ import {
   Sun,
   Mic,
   Volume2,
+  FileAudio,
+  Music2,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
@@ -43,6 +45,7 @@ import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
 import { SFX_LIBRARY, getSharedAudioContext, playSfx, type SfxName } from '../lib/audio/sfx';
 import { captionWords, captionModelLabel, speechZoomCount, clickZoomCount, lowConfidenceWords, geminiKeySet } from '../lib/models/engines';
 import { GEMINI_VOICES, synthesizeVoiceover, cacheVoiceover, getCachedVoiceover, dropCachedVoiceover } from '../lib/audio/tts';
+import { decodeAudioFile, cacheAudioClip, getCachedAudioClip, dropCachedAudioClip } from '../lib/audio/import';
 import { uid } from '../lib/captions/srt';
 import type { FrameCapture, TransitionKind } from '../types';
 
@@ -110,6 +113,9 @@ export default function EditorView() {
   const [voVoice, setVoVoice] = useState('Kore');
   const [voBusy, setVoBusy] = useState(false);
   const voiceoverRef = useRef<AudioBufferSourceNode | null>(null);
+  const audioClipRef = useRef<AudioBufferSourceNode | null>(null);
+  const audioFileRef = useRef<HTMLInputElement>(null);
+  const [audioBusy, setAudioBusy] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
   const [analysing, setAnalysing] = useState(false);
   const [transitionTarget, setTransitionTarget] = useState<'selected' | 'all'>('all');
@@ -247,12 +253,80 @@ export default function EditorView() {
     });
   };
 
+  const stopImportedAudio = () => {
+    const src = audioClipRef.current;
+    audioClipRef.current = null;
+    if (src) {
+      try { src.stop(); } catch { /* already ended */ }
+    }
+  };
+  const scheduleImportedAudio = () => {
+    const clip = project.audioClip;
+    if (!clip) return;
+    const buf = getCachedAudioClip(clip.id);
+    if (!buf) return;
+    stopImportedAudio();
+    const ctx = getSharedAudioContext();
+    if (ctx.state === 'suspended') void ctx.resume();
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const gain = ctx.createGain();
+    gain.gain.value = clip.gain;
+    src.connect(gain).connect(ctx.destination);
+    const delay = clip.at - tRef.current;
+    if (delay <= -buf.duration) return;
+    const when = ctx.currentTime + Math.max(0, delay);
+    const offset = delay < 0 ? Math.min(buf.duration, -delay) : 0;
+    src.start(when, offset);
+    audioClipRef.current = src;
+  };
+  const importAudio = async (file: File) => {
+    setAudioBusy(true);
+    try {
+      const buffer = await decodeAudioFile(file);
+      const id = uid('audio');
+      cacheAudioClip(id, buffer);
+      mutateProject((p) => ({
+        ...p,
+        audioClip: { id, name: file.name.replace(/\.[^.]+$/, '').slice(0, 60), at: Math.round(tRef.current * 100) / 100, duration: Math.round(buffer.duration * 100) / 100, gain: 0.9 },
+      }));
+      toast('success', `Imported “${file.name}” — cued at the playhead`);
+    } catch (err) {
+      toast('warn', err instanceof Error ? `Could not decode “${file.name}”` : 'Could not decode audio file');
+    } finally {
+      setAudioBusy(false);
+    }
+  };
+  const previewImportedAudio = () => {
+    const clip = project.audioClip;
+    if (!clip) return;
+    const buf = getCachedAudioClip(clip.id);
+    if (!buf) { toast('warn', 'Audio data lives in memory only — import again to preview'); return; }
+    const ctx = getSharedAudioContext();
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const gain = ctx.createGain();
+    gain.gain.value = clip.gain;
+    src.connect(gain).connect(ctx.destination);
+    src.start();
+  };
+  const clearImportedAudio = () => {
+    mutateProject((p) => {
+      if (p.audioClip) dropCachedAudioClip(p.audioClip.id);
+      return { ...p, audioClip: null };
+    });
+  };
+  const moveImportedAudioToPlayhead = () => {
+    mutateProject((p) => (p.audioClip ? { ...p, audioClip: { ...p.audioClip, at: Math.round(tRef.current * 100) / 100 } } : p));
+    toast('success', 'Audio clip cued to the playhead');
+  };
+
   // Voiceover playback follows the transport: stop whenever playback stops
   useEffect(() => {
-    if (!playing) stopVoiceoverPlayback();
+    if (!playing) { stopVoiceoverPlayback(); stopImportedAudio(); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing]);
-  useEffect(() => () => stopVoiceoverPlayback(), []);
+  useEffect(() => () => { stopVoiceoverPlayback(); stopImportedAudio(); }, []);
 
   const duration = Math.max(project.duration, 1);
 
@@ -329,6 +403,7 @@ export default function EditorView() {
       v.play();
     }
     scheduleVoiceover();
+    scheduleImportedAudio();
     setPlaying(true);
   }, [playing, duration, project.clips, seek]);
 
@@ -1017,6 +1092,47 @@ export default function EditorView() {
           <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>Temperature/tint are directional approximations via CSS filters (warm = sepia, cool = hue shift). Double-click any slider to reset it. HSL, curves and per-channel wheels are not modelled — export parity is guaranteed for everything in this panel.</p>
         </div>
 
+        {/* Imported audio — music / recordings mixed into preview + export */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><FileAudio size={12} /> Audio <span style={{ color: 'var(--text-faint)' }}>· imported track</span></div>
+          <input
+            ref={audioFileRef}
+            type="file"
+            accept="audio/*"
+            style={{ display: 'none' }}
+            aria-hidden
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void importAudio(f); e.target.value = ''; }}
+          />
+          {project.audioClip ? (
+            <div style={{ border: '1px solid var(--border-strong)', borderRadius: 10, padding: '8px 10px', background: 'var(--panel-2)' }}>
+              <div style={{ fontSize: 11.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}><Music2 size={12} /> <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{project.audioClip.name}</span></div>
+              <div className="dim" style={{ fontSize: 10, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>starts at {fmtTime(project.audioClip.at)} · {project.audioClip.duration.toFixed(1)}s</div>
+              <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center' }}>
+                <span className="dim" style={{ fontSize: 10 }}>Gain</span>
+                <input
+                  type="range" min={0} max={1.5} step={0.01}
+                  value={project.audioClip.gain}
+                  onChange={(e) => mutateProject((p) => (p.audioClip ? { ...p, audioClip: { ...p.audioClip, gain: Number(e.target.value) } } : p))}
+                  aria-label="Audio gain"
+                  style={{ flex: 1 }}
+                />
+                <span style={{ fontSize: 10, minWidth: 32, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Math.round(project.audioClip.gain * 100)}%</span>
+              </div>
+              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                <button className="btn btn-sm btn-ghost" onClick={previewImportedAudio}><Volume2 size={12} /> Preview</button>
+                <button className="btn btn-sm btn-ghost" onClick={moveImportedAudioToPlayhead} title="Move the cue point to the current playhead">Move to playhead</button>
+                <button className="icon-toggle" style={{ width: 28, height: 28, marginLeft: 'auto' }} onClick={clearImportedAudio} title="Remove imported audio" aria-label="Remove imported audio"><Trash2 size={13} /></button>
+              </div>
+            </div>
+          ) : (
+            <button className="btn btn-ghost btn-block" onClick={() => audioFileRef.current?.click()} disabled={audioBusy}>
+              {audioBusy ? <Loader2 size={14} className="spin" /> : <FileAudio size={14} />}
+              {audioBusy ? 'Decoding…' : 'Import audio file (mp3, wav, m4a…)'}
+            </button>
+          )}
+          <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>Decoded locally and cued at the playhead — played with transport and mixed into the MP4 export at that position. For narration, see AI Voiceover below.</p>
+        </div>
+
         {/* AI Voiceover — Gemini TTS, mixed into preview + export */}
         <div>
           <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Mic size={12} /> AI Voiceover <span style={{ color: 'var(--text-faint)' }}>· Gemini TTS</span></div>
@@ -1197,7 +1313,8 @@ export default function EditorView() {
                         {clip.reverse && <Rewind size={10} aria-label="Reversed" />}
                         {clip.freezeAt != null && <Snowflake size={10} aria-label="Freeze frame" />}
                         {(clip.rotation ?? 0) !== 0 && <RotateCw size={10} aria-label={`Rotated ${clip.rotation}°`} />}
-                        {(clip.flipH || clip.flipV) && <FlipHorizontal2 size={10} aria-label="Mirrored" />}
+                        {clip.flipH && <FlipHorizontal2 size={10} aria-label="Mirrored horizontally" />}
+                        {clip.flipV && <FlipVertical2 size={10} aria-label="Mirrored vertically" />}
                         {clip.crop && <Crop size={10} aria-label="Cropped" />}
                         {hasSpeedRamp(clip) && <Zap size={10} aria-label="Speed ramp" />}
                       </div>
@@ -1284,6 +1401,23 @@ export default function EditorView() {
                 })}
               </div>
             </div>
+
+            {/* Imported audio lane */}
+            {project.audioClip && (
+              <div className="track-row" style={{ height: 36 }}>
+                <div className="track-label" style={{ display: 'flex', alignItems: 'center', gap: 4 }}><FileAudio size={11} /> Audio</div>
+                <div className="track-lane">
+                  <button
+                    className="caption-block"
+                    style={{ left: project.audioClip.at * pxPerSec, width: Math.max(28, project.audioClip.duration * pxPerSec), borderColor: '#4aa3ff', color: '#a8d4ff', cursor: 'pointer', textAlign: 'left' }}
+                    title={`${project.audioClip.name} — click to jump to its start`}
+                    onClick={() => seek(project.audioClip!.at)}
+                  >
+                    {project.audioClip.name}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* SFX lane */}
             <div className="track-row sfx-lane">
