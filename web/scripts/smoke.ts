@@ -3,7 +3,7 @@ import { CAPTION_STYLES, CAPTION_STYLE_MAP, STYLE_CATEGORIES } from '../src/lib/
 import { singlishToSinhala } from '../src/lib/captions/singlish';
 import { buildSrtFromSegments, parseSrt, segmentsFromSrt } from '../src/lib/captions/srt';
 import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
-import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration, toggleReverseClip, rotateClip, toggleFlipClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, sourceTimeForClip } from '../src/lib/timeline/project';
+import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration, toggleReverseClip, rotateClip, toggleFlipClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, sourceTimeForClip, setClipSpeed, setClipSpeedCurve, curvePos, hasSpeedRamp } from '../src/lib/timeline/project';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
 import type { CaptionSegment } from '../src/types';
 
@@ -130,6 +130,24 @@ ok('timecode parses mm:ss', Math.abs((parseTimecode('1:15') ?? -1) - 75) < 1e-9)
 ok('timecode parses seconds', Math.abs((parseTimecode('75.5') ?? -1) - 75.5) < 1e-9);
 ok('timecode parses h:mm:ss', Math.abs((parseTimecode('0:01:15') ?? -1) - 75) < 1e-9);
 ok('timecode rejects garbage', parseTimecode('abc') === null && parseTimecode('1:75') === null);
+
+// 5c) Speed — normal rate, clamping, ramp curves
+const fast = setClipSpeed(project, clip.id, 2);
+ok('speed 2x halves timeline duration', Math.abs(clipDuration(fast.clips[0]) - 30) < 0.01);
+const slow = setClipSpeed(project, clip.id, 0.5);
+ok('speed 0.5x doubles timeline duration', Math.abs(clipDuration(slow.clips[0]) - 120) < 0.01);
+const clampedFast = setClipSpeed(project, clip.id, 99);
+ok('speed clamps to 16x', clampedFast.clips[0].speed === 16);
+const splitFast = splitClipAt(fast, fast.clips[0].id, 10);
+ok('split at 2x maps timeline to source window', Math.abs(splitFast.clips[0].sourceEnd - (clip.sourceStart + 20)) < 0.05);
+const ramped = setClipSpeedCurve(project, clip.id, 'flashOut');
+ok('ramp curve detected', hasSpeedRamp(ramped.clips[0]) && !hasSpeedRamp(project.clips[0]));
+ok('flashOut starts slow', curvePos('flashOut', 0) === 0 && curvePos('flashOut', 1) === 1);
+ok('hero curve is monotone at checkpoints', curvePos('hero', 0.25) < curvePos('hero', 0.75) && curvePos('hero', 0) === 0 && curvePos('hero', 1) === 1);
+const mono = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1].map((u) => curvePos('bullet', u));
+ok('bullet curve strictly increasing', mono.every((v, i) => i === 0 || v > mono[i - 1]));
+const endPoints = (['flashIn', 'flashOut', 'hero', 'montage', 'jump', 'bullet'] as const).every((c) => Math.abs(curvePos(c, 0)) < 1e-9 && Math.abs(curvePos(c, 1) - 1) < 1e-9);
+ok('all curves run 0 → 1', endPoints);
 
 // 6) Surprise Me
 const surpriseProject = {

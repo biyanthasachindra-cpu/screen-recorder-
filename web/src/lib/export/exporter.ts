@@ -9,7 +9,7 @@ import { buildSrtFromSegments, buildVttFromSegments, buildTxtFromSegments } from
 import { CAPTION_LAYER_IDS as LAYER_STACK } from '../captions/layers';
 import { convertSrtToFmAbhaya } from '../captions/fmAbhaya';
 import { sampleZooms } from '../fx/autoZoom';
-import { clipAtTime, clipDuration, sourceTimeForClip } from '../timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip, hasSpeedRamp } from '../timeline/project';
 import { getPersonMask, upscaleMask } from '../recorder/segmenter';
 import { drawCaptionSegment } from './renderCaption';
 import { playSfx, getSharedAudioContext, type SfxName } from '../audio/sfx';
@@ -168,6 +168,7 @@ export async function exportVideo(
   });
 
   const totalTimeline = project.duration || project.clips.reduce((e, c) => Math.max(e, c.timelineStart + clipDuration(c)), 0);
+  sourceVideo.playbackRate = 1;
   const sfxQueue = settings.includeSfx
     ? [...project.sfx].sort((a, b) => a.at - b.at)
     : [];
@@ -297,9 +298,9 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
 
     // Freeze frames render a still; reverse clips cannot be played by the
     // media element, so step backwards deterministically by wall clock.
-    const stepped = clip.freezeAt != null || clip.reverse;
+    const stepped = clip.freezeAt != null || clip.reverse || hasSpeedRamp(clip);
     if (stepped) {
-      await seekVideo(sourceVideo, clip.freezeAt ?? clip.sourceEnd - 0.001);
+      await seekVideo(sourceVideo, clip.freezeAt ?? (clip.reverse ? clip.sourceEnd - 0.001 : sourceTimeForClip(clip, clip.timelineStart)));
       sourceVideo.pause();
       const clipDurLocal = clipDuration(clip);
       const wallStart = performance.now();
@@ -363,8 +364,15 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
       continue;
     }
 
-    // Position the source at the in-point of this clip
+    // Position the source at the in-point of this clip, honoring speed
     await seekVideo(sourceVideo, clip.sourceStart);
+    sourceVideo.playbackRate = clip.speed ?? 1;
+    try {
+      (sourceVideo as HTMLVideoElement & { preservesPitch: boolean }).preservesPitch = true;
+      (sourceVideo as HTMLVideoElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
+    } catch {
+      /* preservesPitch unsupported — export keeps browser default */
+    }
     await sourceVideo.play();
 
     const clipEndSource = clip.sourceEnd;
@@ -382,7 +390,7 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
           return;
         }
         const srcT = sourceVideo.currentTime;
-        timelineT = clipStartTimeline + (srcT - clip.sourceStart);
+        timelineT = clipStartTimeline + (srcT - clip.sourceStart) / (clip.speed ?? 1);
 
         try {
           await drawFrame(ctx, sourceVideo, project, settings, timelineT, srcT, width, height, maskCanvas, maskCtx, personCanvas, personCtx, needPersonPass, captionTiming);

@@ -1,7 +1,7 @@
 // Timeline project model operations: splitting, ripple delete, trimming,
 // clip insertion. All operations are pure functions over the project.
 
-import type { ClipTransition, CropRect, Project, VideoClip, ZoomKeyframe } from '../../types';
+import type { ClipTransition, CropRect, Project, SpeedCurveId, VideoClip, ZoomKeyframe } from '../../types';
 import { uid } from '../captions/srt';
 
 export function emptyProject(name = 'Untitled Project'): Project {
@@ -33,7 +33,8 @@ export function createClipFromSource(project: Project): VideoClip | null {
 }
 
 export function clipDuration(clip: VideoClip): number {
-  return Math.max(0.05, clip.sourceEnd - clip.sourceStart);
+  const rate = clip.speed ?? 1;
+  return Math.max(0.05, (clip.sourceEnd - clip.sourceStart) / (rate > 0 ? rate : 1));
 }
 
 export function projectDuration(clips: VideoClip[]): number {
@@ -57,11 +58,12 @@ export function splitClipAt(project: Project, clipId: string, t: number): Projec
   const local = t - clip.timelineStart;
   if (local <= 0.05 || local >= clipDuration(clip) - 0.05) return project;
 
-  const left: VideoClip = { ...clip, id: uid('clip'), sourceEnd: clip.sourceStart + local };
+  const localSrc = local * (clip.speed ?? 1);
+  const left: VideoClip = { ...clip, id: uid('clip'), sourceEnd: clip.sourceStart + localSrc };
   const right: VideoClip = {
     ...clip,
     id: uid('clip'),
-    sourceStart: clip.sourceStart + local,
+    sourceStart: clip.sourceStart + localSrc,
     timelineStart: t,
   };
   const clips = repackClips(project.clips.flatMap((c) => (c.id === clipId ? [left, right] : [c])));
@@ -88,11 +90,12 @@ export function trimClip(
 ): Project {
   const clips = project.clips.map((clip) => {
     if (clip.id !== clipId) return clip;
+    const deltaSrc = deltaSec * (clip.speed ?? 1);
     if (edge === 'start') {
-      const nextStart = clamp(clip.sourceStart + deltaSec, 0, clip.sourceEnd - 0.05);
+      const nextStart = clamp(clip.sourceStart + deltaSrc, 0, clip.sourceEnd - 0.05);
       return { ...clip, sourceStart: nextStart };
     }
-    const nextEnd = clamp(clip.sourceEnd + deltaSec, clip.sourceStart + 0.05, project.sourceDuration || clip.sourceEnd + deltaSec);
+    const nextEnd = clamp(clip.sourceEnd + deltaSrc, clip.sourceStart + 0.05, project.sourceDuration || clip.sourceEnd + deltaSrc);
     return { ...clip, sourceEnd: nextEnd };
   });
   const repacked = repackClips(clips);
@@ -143,12 +146,48 @@ export function sourceTimeForTimeline(clip: VideoClip, t: number): number {
 }
 
 // Playback-aware source lookup. Freeze clips render a single still; reverse
-// clips play the trimmed window backwards. All editing math still operates on
-// the linear window (sourceStart..sourceEnd).
+// clips play the trimmed window backwards; a ramp curve warps the linear
+// progression non-linearly. All editing math still operates on the window.
+export function curvePos(curve: SpeedCurveId, u: number): number {
+  const x = Math.min(1, Math.max(0, u));
+  switch (curve) {
+    case 'flashIn':
+      return 1 - Math.pow(1 - x, 2.4); // starts hot, settles
+    case 'flashOut':
+      return Math.pow(x, 2.4); // cool start, slam into the end
+    case 'hero': // slow bookends, fast middle (ease in-out cubic)
+      return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+    case 'montage': // gentle slow-fast-slow swell, monotone
+      return x + 0.12 * Math.sin(Math.PI * (2 * x - 1));
+    case 'jump': // brief stutter, then near-linear
+      return x < 0.15 ? Math.pow(x / 0.15, 2) * 0.05 : 0.05 + ((x - 0.15) / 0.85) * 0.95;
+    case 'bullet': // bullet-time crawl, then snap release
+      return x < 0.6 ? 0.15 * Math.pow(x / 0.6, 3) : 0.15 + 0.85 * Math.pow((x - 0.6) / 0.4, 0.72);
+    case 'none':
+    default:
+      return x;
+  }
+}
+
 export function sourceTimeForClip(clip: VideoClip, t: number): number {
   if (clip.freezeAt != null) return clip.freezeAt;
-  if (clip.reverse) return clip.sourceEnd - (t - clip.timelineStart);
-  return clip.sourceStart + (t - clip.timelineStart);
+  const window = clip.sourceEnd - clip.sourceStart;
+  const u = Math.min(1, Math.max(0, (t - clip.timelineStart) / clipDuration(clip)));
+  const frac = clip.speedCurve && clip.speedCurve !== 'none' ? curvePos(clip.speedCurve, u) : u;
+  return clip.reverse ? clip.sourceEnd - frac * window : clip.sourceStart + frac * window;
+}
+
+export function hasSpeedRamp(clip: VideoClip): boolean {
+  return Boolean(clip.speedCurve && clip.speedCurve !== 'none');
+}
+
+export function setClipSpeed(project: Project, clipId: string, speed: number): Project {
+  const rate = Math.min(16, Math.max(0.1, Number.isFinite(speed) ? speed : 1));
+  return mutateClipById(project, clipId, (c) => ({ ...c, speed: rate }));
+}
+
+export function setClipSpeedCurve(project: Project, clipId: string, curve: SpeedCurveId): Project {
+  return mutateClipById(project, clipId, (c) => ({ ...c, speedCurve: curve }));
 }
 
 function mutateClipById(
@@ -220,7 +259,7 @@ export function insertFreezeFrame(
   const freezeSource = target.sourceStart + (t - target.timelineStart);
   const clips = next.clips.map((c) =>
     c.id === freezeClip.id
-      ? { ...c, freezeAt: freezeSource, name: `${c.name} · Freeze`.slice(0, 40) }
+      ? { ...c, freezeAt: freezeSource, speed: 1, speedCurve: 'none' as const, name: `${c.name} · Freeze`.slice(0, 40) }
       : c,
   );
   return { project: { ...next, clips }, inserted: true };
@@ -236,7 +275,7 @@ export function deleteClipBeforePlayhead(project: Project, clipId: string, t: nu
   if (clipDuration(clip) - d <= 0.05) {
     return deleteClipRipple(project, clipId);
   }
-  const newStart = clip.sourceStart + d;
+  const newStart = clip.sourceStart + d * (clip.speed ?? 1);
   const clips = repackClips(
     project.clips.map((c) => (c.id === clipId ? { ...c, sourceStart: newStart } : c)),
   );
@@ -253,7 +292,7 @@ export function deleteClipAfterPlayhead(project: Project, clipId: string, t: num
     return deleteClipRipple(project, clipId);
   }
   const clips = repackClips(
-    project.clips.map((c) => (c.id === clipId ? { ...c, sourceEnd: clip.sourceStart + Math.max(0.05, d) } : c)),
+    project.clips.map((c) => (c.id === clipId ? { ...c, sourceEnd: clip.sourceStart + Math.max(0.05, d * (c.speed ?? 1)) } : c)),
   );
   return { ...project, clips, duration: projectDuration(clips) };
 }

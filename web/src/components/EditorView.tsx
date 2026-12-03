@@ -27,16 +27,29 @@ import {
   Flag,
   ArrowLeftToLine,
   ArrowRightToLine,
+  Gauge,
+  Zap,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
-import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt } from '../lib/timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, hasSpeedRamp } from '../lib/timeline/project';
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
 import { SFX_LIBRARY, getSharedAudioContext, playSfx, type SfxName } from '../lib/audio/sfx';
 import { captionWords, captionModelLabel, speechZoomCount, clickZoomCount, lowConfidenceWords, geminiKeySet } from '../lib/models/engines';
 import { uid } from '../lib/captions/srt';
 import type { FrameCapture, TransitionKind } from '../types';
+
+const SPEED_CURVES: { id: import('../types').SpeedCurveId; label: string }[] = [
+  { id: 'none', label: 'None' },
+  { id: 'flashIn', label: 'Flash in' },
+  { id: 'flashOut', label: 'Flash out' },
+  { id: 'hero', label: 'Hero' },
+  { id: 'montage', label: 'Montage' },
+  { id: 'jump', label: 'Jump' },
+  { id: 'bullet', label: 'Bullet' },
+];
+const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2, 4, 8];
 
 const TRANSITION_KINDS: { id: TransitionKind; label: string }[] = [
   { id: 'fade', label: 'Fade' },
@@ -198,7 +211,10 @@ export default function EditorView() {
       const { clip, index } = clipAtTime(project.clips, clamped);
       clipIndexRef.current = Math.max(0, index);
       const v = videoRef.current;
-      if (v && clip) v.currentTime = sourceTimeForClip(clip, clamped);
+      if (v && clip) {
+        v.currentTime = sourceTimeForClip(clip, clamped);
+        v.playbackRate = clip.speed ?? 1;
+      }
     },
     [duration, project.clips],
   );
@@ -216,11 +232,17 @@ export default function EditorView() {
     lastTsRef.current = 0;
     const { clip } = clipAtTime(project.clips, tRef.current);
     if (clip) {
-      const stepped = clip.freezeAt != null || clip.reverse;
+      const stepped = clip.freezeAt != null || clip.reverse || hasSpeedRamp(clip);
       v.currentTime = sourceTimeForClip(clip, tRef.current);
       if (stepped) {
         v.pause();
       } else {
+        v.playbackRate = clip.speed ?? 1;
+        try {
+          (v as HTMLVideoElement & { preservesPitch: boolean }).preservesPitch = true;
+        } catch {
+          /* preservesPitch unsupported — browser default applies */
+        }
         v.play();
       }
     } else {
@@ -242,7 +264,8 @@ export default function EditorView() {
         setT(next.timelineStart);
         clipIndexRef.current = fromIndex + 1;
         v.currentTime = sourceTimeForClip(next, next.timelineStart);
-        if (next.freezeAt == null && !next.reverse) {
+        v.playbackRate = next.speed ?? 1;
+        if (next.freezeAt == null && !next.reverse && !hasSpeedRamp(next)) {
           v.play().catch(() => {});
         } else {
           v.pause();
@@ -270,7 +293,7 @@ export default function EditorView() {
 
       // Freeze frames and reversed clips are stepped by wall clock — the
       // media element cannot hold a still or play backwards on its own.
-      if (clip.freezeAt != null || clip.reverse) {
+      if (clip.freezeAt != null || clip.reverse || hasSpeedRamp(clip)) {
         if (!v.paused) v.pause();
         const clipEnd = clip.timelineStart + clipDuration(clip);
         const newT = Math.min(tRef.current + dt, duration);
@@ -285,8 +308,9 @@ export default function EditorView() {
         return;
       }
 
+      if (Math.abs(v.playbackRate - (clip.speed ?? 1)) > 0.001) v.playbackRate = clip.speed ?? 1;
       const local = v.currentTime - clip.sourceStart;
-      const newT = clip.timelineStart + local;
+      const newT = clip.timelineStart + local / (clip.speed ?? 1);
       tRef.current = newT;
       setT(newT);
 
@@ -696,6 +720,50 @@ export default function EditorView() {
           </p>
         </div>
 
+        {/* Speed — normal rate (pitch preserved) + ramp curves */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Gauge size={12} /> Speed <span style={{ color: 'var(--text-faint)' }}>· selected clip{selectedClip ? ` — ${(selectedClip.speed ?? 1).toFixed(2)}×` : ''}</span></div>
+          <div className="effect-grid" style={{ gridTemplateColumns: 'repeat(7, 1fr)' }}>
+            {SPEED_PRESETS.map((rate) => (
+              <button
+                key={rate}
+                className={`effect-btn${selectedClip && (selectedClip.speed ?? 1) === rate ? ' active' : ''}`}
+                disabled={!selectedClip}
+                onClick={() => selectedClipId && mutateProject((p) => setClipSpeed(p, selectedClipId, rate))}
+                title={`Play the clip at ${rate}×`}
+              >
+                {rate}×
+              </button>
+            ))}
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
+            <input
+              type="range" min={0.1} max={16} step={0.05}
+              value={selectedClip?.speed ?? 1}
+              disabled={!selectedClip}
+              onChange={(e) => selectedClipId && mutateProject((p) => setClipSpeed(p, selectedClipId, Number(e.target.value)))}
+              aria-label="Clip speed"
+              style={{ flex: 1 }}
+            />
+            <span style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums', minWidth: 42, textAlign: 'right' }}>{(selectedClip?.speed ?? 1).toFixed(2)}×</span>
+          </div>
+          <div className="faint" style={{ fontSize: 10, margin: '8px 0 4px', display: 'flex', alignItems: 'center', gap: 4 }}><Zap size={10} /> Ramp curves <span style={{ opacity: 0.7 }}>· frame-stepped, audio muted</span></div>
+          <div className="effect-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+            {SPEED_CURVES.map((curve) => (
+              <button
+                key={curve.id}
+                className={`effect-btn${selectedClip && (selectedClip.speedCurve ?? 'none') === curve.id ? ' active' : ''}`}
+                disabled={!selectedClip}
+                onClick={() => selectedClipId && mutateProject((p) => setClipSpeedCurve(p, selectedClipId, curve.id))}
+                title={curve.id === 'none' ? 'Linear timing' : `Ramp: ${curve.label.toLowerCase()} timing curve`}
+              >
+                {curve.label}
+              </button>
+            ))}
+          </div>
+          <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>Normal speed preserves pitch where the browser supports <code>preservesPitch</code> (Chrome, Edge, Safari, Firefox). Curves warp timing within the clip — video is stepped frame-by-frame in preview and export, so curves are muted.</p>
+        </div>
+
         {/* Clip tools — CapCut-style per-clip operations */}
         <div>
           <div className="h2" style={{ marginBottom: 8 }}>Clip tools <span style={{ color: 'var(--text-faint)' }}>· selected clip</span></div>
@@ -932,7 +1000,9 @@ export default function EditorView() {
                         {(clip.rotation ?? 0) !== 0 && <RotateCw size={10} aria-label={`Rotated ${clip.rotation}°`} />}
                         {(clip.flipH || clip.flipV) && <FlipHorizontal2 size={10} aria-label="Mirrored" />}
                         {clip.crop && <Crop size={10} aria-label="Cropped" />}
+                        {hasSpeedRamp(clip) && <Zap size={10} aria-label="Speed ramp" />}
                       </div>
+                      {(clip.speed ?? 1) !== 1 && <div className="clip-speed">{(clip.speed ?? 1).toFixed(2)}×</div>}
                       <div className="clip-dur">{clipDuration(clip).toFixed(2)}s</div>
                       <div className="clip-trim right" onPointerDown={(e) => onClipPointerDown(e, clip.id, 'trim-right')} onPointerMove={onClipPointerMove} onPointerUp={onClipPointerUp} />
                     </div>

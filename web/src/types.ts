@@ -50,6 +50,8 @@ export interface CropRect {
   height: number; // 0..1 fraction of source height
 }
 
+export type SpeedCurveId = 'none' | 'flashIn' | 'flashOut' | 'hero' | 'montage' | 'jump' | 'bullet';
+
 export interface VideoClip {
   id: string;
   name: string;
@@ -63,6 +65,8 @@ export interface VideoClip {
   crop?: CropRect | null; // composition crop (reframes the clip)
   reverse?: boolean; // play the trimmed window backwards (audio muted)
   freezeAt?: number | null; // if set, render a still of this source time for the whole clip
+  speed?: number; // playback rate for the trimmed window (timeline seconds = window / speed)
+  speedCurve?: SpeedCurveId; // non-linear ramp within the window (video-only, frame stepped)
 }
 
 export interface FrameCapture {
