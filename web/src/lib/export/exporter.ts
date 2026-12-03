@@ -12,6 +12,7 @@ import { sampleZooms } from '../fx/autoZoom';
 import { clipAtTime, clipDuration, sourceTimeForClip, hasSpeedRamp } from '../timeline/project';
 import { composeClipFilter } from '../fx/color';
 import { applyChromaKey } from '../fx/chromaKey';
+import { applyColorGrade, hasColorGrade } from '../fx/colorGrade';
 import { getCachedVoiceover } from '../audio/tts';
 import { getCachedAudioClip } from '../audio/import';
 import { getPersonMask, upscaleMask } from '../recorder/segmenter';
@@ -606,9 +607,11 @@ async function drawFrame(
   const rsw = regionCrop ? Math.max(2, regionCrop.width * vw) : vw;
   const rsh = regionCrop ? Math.max(2, regionCrop.height * vh) : vh;
 
-  // Chroma key — key the frame once per draw; backdrop and person pass reuse it
+  // Chroma key + HSL/Curves grade — single scratch pass per draw; backdrop and
+  // person pass reuse it. Pixel passes must happen before the CSS-filter draw.
+  const gradeNeeded = hasColorGrade(regionClip);
   let frameSource: CanvasImageSource = video;
-  if (regionClip?.chromaKey) {
+  if (regionClip && (regionClip.chromaKey || gradeNeeded)) {
     const { canvas, ctx: kctx } = getKeyScratch();
     if (canvas.width !== vw || canvas.height !== vh) {
       canvas.width = vw;
@@ -618,11 +621,12 @@ async function drawFrame(
     kctx.drawImage(video, 0, 0, vw, vh);
     try {
       const img = kctx.getImageData(0, 0, vw, vh);
-      applyChromaKey(img, regionClip.chromaKey);
+      if (regionClip.chromaKey) applyChromaKey(img, regionClip.chromaKey);
+      if (gradeNeeded) applyColorGrade(img, regionClip);
       kctx.putImageData(img, 0, 0);
       frameSource = canvas;
     } catch {
-      frameSource = video; // cross-origin taint — skip keying, keep export alive
+      frameSource = video; // cross-origin taint — skip pixel passes, keep export alive
     }
   }
 

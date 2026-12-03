@@ -37,12 +37,17 @@ import {
   Music2,
   Pipette,
   VolumeX,
+  Droplets,
+  Spline,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
-import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp } from '../lib/timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves } from '../lib/timeline/project';
 import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
 import { CHROMA_PRESETS, CHROMA_DEFAULTS } from '../lib/fx/chromaKey';
+import { HSL_CHANNELS, identityCurve, hasColorGrade, applyColorGrade, isHslNeutral } from '../lib/fx/colorGrade';
+import type { ClipHsl } from '../types';
+import CurveEditor from './CurveEditor';
 import { removeSilences } from '../lib/timeline/silenceCut';
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
@@ -567,6 +572,9 @@ export default function EditorView() {
   }, [activeClip, srcSize, stageSize]);
 
   const clipFilterStr = useMemo(() => composeClipFilter(activeClip), [activeClip]);
+  const gradeNeeded = useMemo(() => hasColorGrade(activeClip), [activeClip]);
+  const gradeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [hslChannel, setHslChannel] = useState<keyof ClipHsl>('master');
 
   const wrapperClipPath = activeTransition?.kind === 'wipe' ? `inset(0 ${(1 - transitionProgress) * 100}% 0 0)` : undefined;
 
@@ -578,6 +586,44 @@ export default function EditorView() {
     if (activeTransition?.kind === 'slide') x += (1 - transitionProgress) * 9;
     return `translate(${x}%, ${y}%) scale(${s})`;
   }, [zoom, activeTransition, transitionProgress]);
+
+  // ── HSL/Curves preview: redraw the graded frame each rAF while active ──
+  useEffect(() => {
+    if (!gradeNeeded) return;
+    let raf = 0;
+    let lastDrawn = -1;
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      const video = videoRef.current;
+      const canvas = gradeCanvasRef.current;
+      if (!video || !canvas || video.readyState < 2) return;
+      if (!playing && video.currentTime === lastDrawn) return;
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!vw || !vh) return;
+      if (canvas.width !== vw || canvas.height !== vh) {
+        canvas.width = vw;
+        canvas.height = vh;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.save();
+      ctx.filter = clipFilterStr === 'none' ? 'none' : clipFilterStr;
+      ctx.drawImage(video, 0, 0, vw, vh);
+      ctx.restore();
+      try {
+        const img = ctx.getImageData(0, 0, vw, vh);
+        applyColorGrade(img, activeClip);
+        ctx.putImageData(img, 0, 0);
+        lastDrawn = video.currentTime;
+      } catch {
+        /* cross-origin taint — leave the raw frame (matches export fallback) */
+      }
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gradeNeeded, playing, activeClip?.id, clipFilterStr]);
 
   // ── Timeline pointer interactions ─────────────────────────────────────────
   const onClipPointerDown = (e: React.PointerEvent, clipId: string, mode: 'move' | 'trim-left' | 'trim-right') => {
@@ -723,6 +769,7 @@ export default function EditorView() {
                 onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
                 style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', filter: clipFilterStr }}
               />
+              {gradeNeeded && <canvas ref={gradeCanvasRef} style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
             </div>
           ) : (
             <video
@@ -734,6 +781,7 @@ export default function EditorView() {
               style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000', filter: clipFilterStr }}
             />
           )}
+          {!region && gradeNeeded && <canvas ref={gradeCanvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
         </div>
         {overlayStyle && <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', ...overlayStyle }} />}
         <div style={{ position: 'absolute', top: 12, left: 12, display: 'flex', gap: 6 }}>
@@ -1108,7 +1156,76 @@ export default function EditorView() {
           <button className="btn btn-sm btn-ghost btn-block" style={{ marginTop: 8 }} disabled={!selectedClip} onClick={() => selectedClipId && mutateProject((p) => resetClipColor(p, selectedClipId))}>
             Reset filters &amp; adjust
           </button>
-          <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>Temperature/tint are directional approximations via CSS filters (warm = sepia, cool = hue shift). Double-click any slider to reset it. HSL, curves and per-channel wheels are not modelled — export parity is guaranteed for everything in this panel.</p>
+          <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>Temperature/tint are directional approximations via CSS filters (warm = sepia, cool = hue shift). Double-click any slider to reset it. For per-colour control use the HSL and Curves panels below — both are baked per-pixel and render identically in preview and export.</p>
+        </div>
+
+        {/* HSL — colour-range grading (per-pixel; preview + export parity) */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Droplets size={12} /> HSL <span style={{ color: 'var(--text-faint)' }}>· colour ranges</span></div>
+          <div style={{ display: 'flex', gap: 4, marginBottom: 6, flexWrap: 'wrap' }}>
+            {HSL_CHANNELS.map((ch) => (
+              <button
+                key={ch.key}
+                className="btn btn-sm"
+                style={{
+                  flex: '1 0 21%',
+                  padding: '3px 0',
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  background: hslChannel === ch.key ? 'var(--gold)' : 'transparent',
+                  color: hslChannel === ch.key ? '#0d0d0d' : 'var(--text-dim)',
+                  border: '1px solid var(--border-strong)',
+                  borderRadius: 6,
+                }}
+                onClick={() => setHslChannel(ch.key)}
+                aria-pressed={hslChannel === ch.key}
+              >
+                {ch.label}
+              </button>
+            ))}
+          </div>
+          {([
+            { key: 'hue' as const, label: 'Hue', min: -100, max: 100 },
+            { key: 'saturation' as const, label: 'Saturation', min: -100, max: 100 },
+            { key: 'luminance' as const, label: 'Luminance', min: -100, max: 100 },
+          ]).map(({ key, label, min, max }) => {
+            const value = selectedClip?.hsl?.[hslChannel]?.[key] ?? 0;
+            return (
+              <div key={key} style={{ display: 'grid', gridTemplateColumns: '76px 1fr 38px', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                <span className="dim" style={{ fontSize: 10.5 }}>{label}</span>
+                <input
+                  type="range" min={min} max={max} step={1}
+                  value={value}
+                  disabled={!selectedClip}
+                  onChange={(e) => selectedClipId && mutateProject((p) => setClipHslChannel(p, selectedClipId, hslChannel, { [key]: Number(e.target.value) }))}
+                  aria-label={`${hslChannel} ${label}`}
+                  onDoubleClick={() => selectedClipId && mutateProject((p) => setClipHslChannel(p, selectedClipId, hslChannel, { [key]: 0 }))}
+                />
+                <span style={{ fontSize: 10, fontVariantNumeric: 'tabular-nums', textAlign: 'right' }}>{value > 0 ? '+' : ''}{Math.round(value)}</span>
+              </div>
+            );
+          })}
+          <button className="btn btn-sm btn-ghost btn-block" style={{ marginTop: 8 }} disabled={!selectedClip || isHslNeutral(selectedClip?.hsl)} onClick={() => selectedClipId && mutateProject((p) => clearClipHsl(p, selectedClipId))}>
+            Clear HSL
+          </button>
+          <p className="faint" style={{ fontSize: 9, marginTop: 6, lineHeight: 1.4 }}>Six 60° ranges with smooth overlap + master. Double-click a slider to reset it. Applied per-pixel; the backdrop/person passes reuse the graded frame in export.</p>
+        </div>
+
+        {/* Curves — master + per-channel tonal curves */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Spline size={12} /> Curves <span style={{ color: 'var(--text-faint)' }}>· tonal</span></div>
+          {selectedClip && selectedClipId ? (
+            <CurveEditor
+              curves={selectedClip.curves ?? null}
+              onChange={(channel, points) => mutateProject((p) => setClipCurves(p, selectedClipId, channel, points))}
+              onReset={(channel) => mutateProject((p) => setClipCurves(p, selectedClipId, channel, identityCurve()))}
+            />
+          ) : (
+            <p className="faint" style={{ fontSize: 10 }}>Select a clip to edit its curves.</p>
+          )}
+          <button className="btn btn-sm btn-ghost btn-block" style={{ marginTop: 8 }} disabled={!selectedClip || !selectedClip.curves} onClick={() => selectedClipId && mutateProject((p) => clearClipCurves(p, selectedClipId))}>
+            Clear curves
+          </button>
         </div>
 
         {/* Imported audio — music / recordings mixed into preview + export */}

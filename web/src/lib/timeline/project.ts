@@ -1,7 +1,8 @@
 // Timeline project model operations: splitting, ripple delete, trimming,
 // clip insertion. All operations are pure functions over the project.
 
-import type { ClipTransition, ClipAdjust, ChromaKeySettings, CropRect, Project, SpeedCurveId, VideoClip, ZoomKeyframe } from '../../types';
+import type { ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, Project, SpeedCurveId, VideoClip, ZoomKeyframe } from '../../types';
+import { defaultCurves, defaultHsl } from '../fx/colorGrade';
 import { uid } from '../captions/srt';
 
 export function emptyProject(name = 'Untitled Project'): Project {
@@ -242,12 +243,73 @@ export function setChromaKey(
   });
 }
 
+const clampSigned100 = (v: number, fallback: number): number =>
+  Number.isFinite(v) ? Math.min(100, Math.max(-100, v)) : fallback;
+
+const normalizeRange = (r: HslRangeAdjust | undefined): HslRangeAdjust => ({
+  hue: clampSigned100(r?.hue ?? 0, 0),
+  saturation: clampSigned100(r?.saturation ?? 0, 0),
+  luminance: clampSigned100(r?.luminance ?? 0, 0),
+});
+
+export function setClipHslChannel(
+  project: Project,
+  clipId: string,
+  channel: keyof ClipHsl,
+  patch: Partial<HslRangeAdjust>,
+): Project {
+  return mutateClipById(project, clipId, (c) => {
+    const cur = c.hsl ?? defaultHsl();
+    const range = { ...normalizeRange(cur[channel]), ...patch };
+    return {
+      ...c,
+      hsl: { ...cur, [channel]: normalizeRange(range) },
+    };
+  });
+}
+
+export function clearClipHsl(project: Project, clipId: string): Project {
+  return mutateClipById(project, clipId, (c) => {
+    const next = { ...c };
+    delete next.hsl;
+    return next;
+  });
+}
+
+export function setClipCurves(
+  project: Project,
+  clipId: string,
+  channel: keyof ClipCurves,
+  points: ClipCurves[keyof ClipCurves],
+): Project {
+  return mutateClipById(project, clipId, (c) => {
+    const cur = c.curves ?? defaultCurves();
+    const norm = points
+      .map((p) => ({
+        x: Number.isFinite(p.x) ? Math.min(1, Math.max(0, p.x)) : 0,
+        y: Number.isFinite(p.y) ? Math.min(1, Math.max(0, p.y)) : 0,
+      }))
+      .sort((a, b) => a.x - b.x);
+    return { ...c, curves: { ...cur, [channel]: norm } };
+  });
+}
+
+export function clearClipCurves(project: Project, clipId: string): Project {
+  return mutateClipById(project, clipId, (c) => {
+    const next = { ...c };
+    delete next.curves;
+    return next;
+  });
+}
+
 export function resetClipColor(project: Project, clipId: string): Project {
   return mutateClipById(project, clipId, (c) => {
     const next = { ...c };
     delete next.filterId;
     delete next.filterIntensity;
     delete next.adjust;
+    delete next.hsl;
+    delete next.curves;
     return next;
   });
 }

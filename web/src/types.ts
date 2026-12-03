@@ -103,6 +103,36 @@ export interface VideoClip {
   filterIntensity?: number; // 0..1
   adjust?: ClipAdjust; // basic correction: brightness/contrast/saturation/temperature/tint
   chromaKey?: ChromaKeySettings | null; // key out a solid colour backdrop (green/blue screen)
+  hsl?: ClipHsl | null; // per-colour-range hue/saturation/luminance grading
+  curves?: ClipCurves | null; // master + per-channel tonal curves
+}
+
+export interface HslRangeAdjust {
+  hue: number; // -100..100 (range: ±60°, master: ±180°)
+  saturation: number; // -100..100
+  luminance: number; // -100..100
+}
+
+export interface ClipHsl {
+  master: HslRangeAdjust;
+  red: HslRangeAdjust;
+  yellow: HslRangeAdjust;
+  green: HslRangeAdjust;
+  cyan: HslRangeAdjust;
+  blue: HslRangeAdjust;
+  magenta: HslRangeAdjust;
+}
+
+export interface CurvePoint {
+  x: number; // 0..1 input
+  y: number; // 0..1 output
+}
+
+export interface ClipCurves {
+  master: CurvePoint[];
+  r: CurvePoint[];
+  g: CurvePoint[];
+  b: CurvePoint[];
 }
 
 export interface FrameCapture {

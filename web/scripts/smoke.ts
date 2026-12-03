@@ -9,6 +9,7 @@ import { setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor } 
 import { applyChromaKey, parseHexColor } from '../src/lib/fx/chromaKey';
 import { speechIntervals, silenceRanges, mapTimeThroughCuts, removeSilences } from '../src/lib/timeline/silenceCut';
 import { estimateF0, segmentFeatures, clusterTwoSpeakers, assignSpeakers } from '../src/lib/captions/diarize';
+import { buildCurveLut, applyColorGrade, hasColorGrade, defaultCurves, defaultHsl, identityCurve } from '../src/lib/fx/colorGrade';
 import { setChromaKey } from '../src/lib/timeline/project';
 import { pcm16ToFloat32, base64ToBytes, GEMINI_VOICES, TTS_SAMPLE_RATE } from '../src/lib/audio/tts';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
@@ -254,6 +255,29 @@ const diarSegs = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => {
 assignSpeakers(diarSegs, diarMono, diarSr);
 const sp = diarSegs.map((s) => s.speaker);
 ok('diarisation groups the alternating fixture', sp[0] === sp[1] && sp[2] === sp[3] && sp[0] !== sp[2] && sp[4] === sp[0] && sp[6] === sp[2]);
+
+// 5i) HSL + Curves grading
+const identityLut = buildCurveLut(identityCurve());
+ok('identity curve lut is a pass-through', identityLut[0] === 0 && identityLut[128] === 128 && identityLut[255] === 255);
+const contrastLut = buildCurveLut([{ x: 0, y: 0 }, { x: 0.25, y: 0.17 }, { x: 0.5, y: 0.5 }, { x: 0.75, y: 0.83 }, { x: 1, y: 1 }]);
+ok('contrast S-curve compresses shadows and stretches highlights', contrastLut[64] < 64 && contrastLut[192] > 192 && contrastLut[128] === 128);
+const flatLut = buildCurveLut([{ x: 0.2, y: 0.4 }, { x: 0.8, y: 0.6 }]); // span < [0,1]
+ok('curve lut extrapolates flat outside point span', flatLut[0] === flatLut[Math.round(0.2 * 255)] && flatLut[255] === flatLut[Math.round(0.8 * 255)]);
+const mkImg = (r: number, g: number, b: number) => {
+  const d = new Uint8ClampedArray(4);
+  d[0] = r; d[1] = g; d[2] = b; d[3] = 255;
+  return { data: d, width: 1, height: 1, colorSpace: 'srgb' } as ImageData;
+};
+const clipBase: any = { id: 'g', name: 'g', sourceUrl: 'blob:x', sourceStart: 0, sourceEnd: 1, timelineStart: 0, timelineEnd: 1, speed: 1 };
+const gradedRed = (() => { const img = mkImg(220, 30, 30); applyColorGrade(img, { ...clipBase, curves: { ...defaultCurves(), master: [{ x: 0, y: 0 }, { x: 0.5, y: 0.25 }, { x: 1, y: 1 }] } }); return [img.data[0], img.data[1], img.data[2]]; })();
+ok('darkening curve dims red channel on a red pixel', gradedRed[0] < 220 && gradedRed[1] <= 30 && gradedRed[2] <= 30);
+const hslBlue = (() => { const img = mkImg(200, 30, 30); const hsl = defaultHsl(); hsl.red = { hue: 120, saturation: 0, luminance: 0 }; applyColorGrade(img, { ...clipBase, hsl }); return [img.data[0], img.data[1], img.data[2]]; })();
+ok('hue +120° rotates red toward green', hslBlue[1] > hslBlue[0] && hslBlue[1] > hslBlue[2]);
+const hslLum = (() => { const img = mkImg(120, 120, 120); const hsl = defaultHsl(); hsl.master = { hue: 0, saturation: 0, luminance: 40 }; applyColorGrade(img, { ...clipBase, hsl }); return img.data[0]; })();
+ok('luminance master brightens a grey pixel', hslLum > 120);
+const untouched = (() => { const img = mkImg(33, 66, 99); applyColorGrade(img, clipBase); return [img.data[0], img.data[1], img.data[2]]; })();
+ok('grade with no settings leaves pixels untouched', untouched[0] === 33 && untouched[1] === 66 && untouched[2] === 99);
+ok('hasColorGrade detects HSL-only and Curves-only grades', hasColorGrade({ ...clipBase, hsl: { ...defaultHsl(), blue: { hue: 10, saturation: 0, luminance: 0 } } }) && hasColorGrade({ ...clipBase, curves: { ...defaultCurves(), g: [{ x: 0, y: 0 }, { x: 1, y: 0.8 }] } }) && !hasColorGrade(clipBase));
 ok('TTS sample rate is 24kHz', TTS_SAMPLE_RATE === 24000);
 
 // 6) Surprise Me
