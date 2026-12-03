@@ -52,6 +52,14 @@ export interface CropRect {
 
 export type SpeedCurveId = 'none' | 'flashIn' | 'flashOut' | 'hero' | 'montage' | 'jump' | 'bullet';
 
+export interface VoiceoverCue {
+  id: string;
+  text: string;
+  voice: string;
+  at: number; // timeline seconds where the cue starts
+  duration: number; // seconds
+}
+
 export interface ClipAdjust {
   brightness: number;
   contrast: number;
@@ -113,6 +121,7 @@ export interface Project {
   assets: ProjectAssets;
   cursorTrack?: CursorSample[];
   markers?: number[]; // timeline positions (seconds) laid by the user
+  voiceover?: VoiceoverCue | null; // AI voiceover cue (PCM kept in a runtime cache)
 }
 
 export type StudioStep = 'record' | 'edit' | 'captions' | 'export' | 'models';

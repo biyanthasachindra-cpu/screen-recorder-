@@ -6,6 +6,7 @@ import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
 import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration, toggleReverseClip, rotateClip, toggleFlipClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, sourceTimeForClip, setClipSpeed, setClipSpeedCurve, curvePos, hasSpeedRamp } from '../src/lib/timeline/project';
 import { FILTER_PRESETS, composeClipFilter, adjustCss, ADJUST_DEFAULTS } from '../src/lib/fx/color';
 import { setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor } from '../src/lib/timeline/project';
+import { pcm16ToFloat32, base64ToBytes, GEMINI_VOICES, TTS_SAMPLE_RATE } from '../src/lib/audio/tts';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
 import type { CaptionSegment } from '../src/types';
 
@@ -170,6 +171,15 @@ ok('cool temperature shifts hue', coolCss.includes('hue-rotate('));
 const reset = resetClipColor(brightClip, brightClip.clips[0].id);
 ok('reset clears filter + adjust', !reset.clips[0].adjust && !reset.clips[0].filterId);
 ok('all 11 filter presets defined with intensity functions', FILTER_PRESETS.length === 11 && FILTER_PRESETS.every((f) => typeof f.css(0.5) === 'string'));
+
+// 5e) AI voiceover — PCM decode path (network-free)
+const bytes = new Uint8Array([0x00, 0x00, 0xff, 0x7f, 0x00, 0x80, 0xff, 0x7f]); // 0, max, -32768, max
+const floats = pcm16ToFloat32(bytes);
+ok('pcm16 decode maps full scale', Math.abs(floats[0]) < 1e-9 && Math.abs(floats[1] - 32767 / 32768) < 1e-9 && floats[2] === -1 && Math.abs(floats[3] - 32767 / 32768) < 1e-9);
+const b64 = base64ToBytes('AAEC/w==');
+ok('base64 decodes bytes', b64.length === 4 && b64[0] === 0 && b64[1] === 1 && b64[2] === 2 && b64[3] === 255);
+ok('8 Gemini prebuilt voices offered', GEMINI_VOICES.length === 8 && new Set(GEMINI_VOICES.map((v) => v.id)).size === 8);
+ok('TTS sample rate is 24kHz', TTS_SAMPLE_RATE === 24000);
 
 // 6) Surprise Me
 const surpriseProject = {

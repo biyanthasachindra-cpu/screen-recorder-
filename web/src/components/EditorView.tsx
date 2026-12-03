@@ -31,6 +31,8 @@ import {
   Zap,
   Palette,
   Sun,
+  Mic,
+  Volume2,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
@@ -40,6 +42,7 @@ import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
 import { SFX_LIBRARY, getSharedAudioContext, playSfx, type SfxName } from '../lib/audio/sfx';
 import { captionWords, captionModelLabel, speechZoomCount, clickZoomCount, lowConfidenceWords, geminiKeySet } from '../lib/models/engines';
+import { GEMINI_VOICES, synthesizeVoiceover, cacheVoiceover, getCachedVoiceover, dropCachedVoiceover } from '../lib/audio/tts';
 import { uid } from '../lib/captions/srt';
 import type { FrameCapture, TransitionKind } from '../types';
 
@@ -103,6 +106,10 @@ export default function EditorView() {
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 960, h: 540 });
   const [srcSize, setSrcSize] = useState<{ w: number; h: number } | null>(null);
   const [tcValue, setTcValue] = useState('');
+  const [voText, setVoText] = useState('');
+  const [voVoice, setVoVoice] = useState('Kore');
+  const [voBusy, setVoBusy] = useState(false);
+  const voiceoverRef = useRef<AudioBufferSourceNode | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [analysing, setAnalysing] = useState(false);
   const [transitionTarget, setTransitionTarget] = useState<'selected' | 'all'>('all');
@@ -176,6 +183,76 @@ export default function EditorView() {
     mutateProject((p) => addMarker(p, tRef.current));
     toast('success', `Marker added @ ${fmtTime(tRef.current)}`);
   };
+
+  const stopVoiceoverPlayback = () => {
+    const src = voiceoverRef.current;
+    voiceoverRef.current = null;
+    if (src) {
+      try { src.stop(); } catch { /* already ended */ }
+    }
+  };
+  const scheduleVoiceover = () => {
+    const vuc = project.voiceover;
+    if (!vuc) return;
+    const buf = getCachedVoiceover(vuc.id);
+    if (!buf) return;
+    stopVoiceoverPlayback();
+    const ctx = getSharedAudioContext();
+    if (ctx.state === 'suspended') void ctx.resume();
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    const delay = vuc.at - tRef.current;
+    if (delay <= -buf.duration) return; // cue already finished
+    const when = ctx.currentTime + Math.max(0, delay);
+    const offset = delay < 0 ? Math.min(buf.duration, -delay) : 0;
+    src.start(when, offset);
+    voiceoverRef.current = src;
+  };
+  const generateVoiceover = async () => {
+    const text = voText.trim();
+    if (!text) { toast('warn', 'Write the voiceover script first'); return; }
+    setVoBusy(true);
+    try {
+      const { buffer, duration: dur } = await synthesizeVoiceover(text, voVoice);
+      const id = uid('vo');
+      cacheVoiceover(id, buffer);
+      mutateProject((p) => ({
+        ...p,
+        voiceover: { id, text, voice: voVoice, at: Math.round(tRef.current * 100) / 100, duration: Math.round(dur * 100) / 100 },
+      }));
+      setVoText('');
+      toast('success', `Voiceover generated — ${dur.toFixed(1)}s at the playhead`);
+    } catch (err) {
+      toast('warn', err instanceof Error ? err.message : 'Voice generation failed');
+    } finally {
+      setVoBusy(false);
+    }
+  };
+  const previewVoiceover = () => {
+    const vuc = project.voiceover;
+    if (!vuc) return;
+    const buf = getCachedVoiceover(vuc.id);
+    if (!buf) { toast('warn', 'Voice data lives in memory only — regenerate to preview'); return; }
+    const ctx = getSharedAudioContext();
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start();
+  };
+  const clearVoiceover = () => {
+    mutateProject((p) => {
+      if (p.voiceover) dropCachedVoiceover(p.voiceover.id);
+      return { ...p, voiceover: null };
+    });
+  };
+
+  // Voiceover playback follows the transport: stop whenever playback stops
+  useEffect(() => {
+    if (!playing) stopVoiceoverPlayback();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing]);
+  useEffect(() => () => stopVoiceoverPlayback(), []);
 
   const duration = Math.max(project.duration, 1);
 
@@ -251,6 +328,7 @@ export default function EditorView() {
     } else {
       v.play();
     }
+    scheduleVoiceover();
     setPlaying(true);
   }, [playing, duration, project.clips, seek]);
 
@@ -935,6 +1013,51 @@ export default function EditorView() {
             Reset filters &amp; adjust
           </button>
           <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>Temperature/tint are directional approximations via CSS filters (warm = sepia, cool = hue shift). Double-click any slider to reset it. HSL, curves and per-channel wheels are not modelled — export parity is guaranteed for everything in this panel.</p>
+        </div>
+
+        {/* AI Voiceover — Gemini TTS, mixed into preview + export */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Mic size={12} /> AI Voiceover <span style={{ color: 'var(--text-faint)' }}>· Gemini TTS</span></div>
+          {project.voiceover ? (
+            <div style={{ border: '1px solid var(--border-strong)', borderRadius: 10, padding: '8px 10px', background: 'var(--panel-2)' }}>
+              <div style={{ fontSize: 11.5, lineHeight: 1.4, maxHeight: 60, overflow: 'hidden', textOverflow: 'ellipsis' }}>“{project.voiceover.text}”</div>
+              <div className="dim" style={{ fontSize: 10, marginTop: 6, fontVariantNumeric: 'tabular-nums' }}>
+                {GEMINI_VOICES.find((v) => v.id === project.voiceover?.voice)?.label.split(' — ')[0] ?? project.voiceover.voice} · starts at {fmtTime(project.voiceover.at)} · {project.voiceover.duration.toFixed(1)}s
+              </div>
+              <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                <button className="btn btn-sm btn-ghost" onClick={previewVoiceover} title="Play the generated voice standalone"><Volume2 size={12} /> Preview</button>
+                <button className="btn btn-sm btn-ghost" onClick={() => { setVoText(project.voiceover!.text); setVoVoice(project.voiceover!.voice); clearVoiceover(); }} title="Load the script back into the editor to tweak">Edit script</button>
+                <button className="icon-toggle" style={{ width: 28, height: 28, marginLeft: 'auto' }} onClick={clearVoiceover} title="Remove voiceover" aria-label="Remove voiceover"><Trash2 size={13} /></button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <textarea
+                value={voText}
+                onChange={(e) => setVoText(e.target.value)}
+                placeholder="Write what you want the AI voice to say at this exact playhead position…"
+                aria-label="Voiceover script"
+                rows={2}
+                style={{ width: '100%', resize: 'vertical', background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '8px 9px', fontSize: 11.5, color: 'inherit', lineHeight: 1.45, minHeight: 44 }}
+              />
+              <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center' }}>
+                <select
+                  value={voVoice}
+                  onChange={(e) => setVoVoice(e.target.value)}
+                  aria-label="Voice"
+                  style={{ flex: 1, background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 8px', fontSize: 11.5 }}
+                >
+                  {GEMINI_VOICES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+                </select>
+                <button className="btn btn-sm btn-gold" onClick={generateVoiceover} disabled={voBusy} title="Generate speech from the script and cue it at the playhead">
+                  {voBusy ? <Loader2 size={13} className="spin" /> : <Mic size={13} />} {voBusy ? 'Generating…' : `Generate @ ${fmtTime(t)}`}
+                </button>
+              </div>
+            </>
+          )}
+          <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>
+            Uses your Gemini key (AI Models page) — nothing is proxied through us. The cue plays with the transport and is mixed into the MP4 export. Raw 24 kHz PCM decoded in-browser; voice data stays in memory. One cue per project for now; Sinhala script is supported as well as Gemini renders it.
+          </p>
         </div>
 
         {/* Transitions */}

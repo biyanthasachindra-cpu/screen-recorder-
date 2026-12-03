@@ -184,6 +184,11 @@ export function drawCaptionSegment(
         const local = Math.min(1, Math.max(0, (t - wordStart + 0.08) / 0.3));
         dy = (1 - local) * fontSize * 0.55;
         alpha = local;
+      } else if (style.animation === 'flicker') {
+        // Neon flicker — deterministic pseudo-random dips so export is reproducible
+        const h = Math.sin(Math.floor(t * 14) * 12.9898 + wordStart * 78.233 + wText.length * 37.719) * 43758.5453;
+        const r = h - Math.floor(h);
+        alpha = r > 0.22 ? 1 : 0.3;
       }
 
       if (style.animation === 'word-pop' || style.animation === 'pop' || style.animation === 'bounce' || style.animation === 'slam') {

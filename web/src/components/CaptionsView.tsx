@@ -853,7 +853,7 @@ function CaptionLine({
 
   return (
     <div className="cap-line sinhala" style={containerStyle}>
-      {wordsToShow.map(({ word, display, active }) => {
+      {wordsToShow.map(({ word, display, active }, wordIndex) => {
         const hlMode = style.hlMode;
         const hlColor = style.hl ?? '#ffe234';
         const isKeyword = /\d/.test(word.text) || word.text.length >= 6 || /^[A-Z0-9]{3,}$/.test(word.text);
@@ -898,6 +898,18 @@ function CaptionLine({
           const eased = 1 - Math.pow(1 - local, 3);
           wordStyle.transform = `scale(${2.25 - 1.25 * eased})`;
           wordStyle.filter = `brightness(${1.6 - 0.6 * eased})`;
+        } else if (style.animation === 'fade') {
+          const local = Math.min(1, Math.max(0, (t - word.start + 0.08) / 0.3));
+          wordStyle.opacity = local;
+        } else if (style.animation === 'slide-up') {
+          const local = Math.min(1, Math.max(0, (t - word.start + 0.08) / 0.3));
+          wordStyle.transform = `translateY(${(1 - local) * 0.55}em)`;
+          wordStyle.opacity = local;
+        } else if (style.animation === 'flicker') {
+          // Neon flicker — deterministic dips, mirrors the export renderer
+          const h = Math.sin(Math.floor(t * 14) * 12.9898 + word.start * 78.233 + wordIndex * 37.719) * 43758.5453;
+          const r = h - Math.floor(h);
+          wordStyle.opacity = r > 0.22 ? 1 : 0.3;
         }
         wordStyle.display = 'inline-block';
         wordStyle.transition = 'transform 0.12s ease, opacity 0.18s ease';

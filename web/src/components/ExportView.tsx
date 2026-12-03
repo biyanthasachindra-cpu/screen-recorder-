@@ -17,6 +17,7 @@ import { useStudio } from '../state/store';
 import { exportVideo, exportSrt, exportFmAbhayaSrt, exportVtt, exportTxt, type ExportProgress } from '../lib/export/exporter';
 import type { ExportSettings } from '../types';
 import { MUSIC_TRACKS, renderMusicTrack } from '../lib/audio/music';
+import { GEMINI_VOICES } from '../lib/audio/tts';
 import { getSharedAudioContext } from '../lib/audio/sfx';
 
 const RESOLUTIONS: { id: ExportSettings['resolution']; label: string; detail: string }[] = [
@@ -366,6 +367,7 @@ export default function ExportView() {
           <div><span>Zoom keyframes</span><span>{project.zooms.length}</span></div>
           <div><span>Transitions</span><span>{project.transitions.length}</span></div>
           <div><span>Sound effects</span><span>{project.sfx.length}</span></div>
+          <div><span>AI voiceover</span><span>{project.voiceover ? `${GEMINI_VOICES.find((v) => v.id === project.voiceover?.voice)?.id ?? project.voiceover.voice} @ ${project.voiceover.at.toFixed(1)}s · ${project.voiceover.duration.toFixed(1)}s (mixed in)` : 'none'}</span></div>
           <div><span>Frames captured</span><span>{project.assets.frames.length}</span></div>
           <div><span>AI effects</span><span style={{ textAlign: 'right' }}>{[exportSettings.greenScreen && 'green screen', exportSettings.textBehindPerson && 'text-behind-person', exportSettings.blurBackground && 'blur bg', exportSettings.burnCaptions && 'burned captions'].filter(Boolean).join(' · ') || 'none'}</span></div>
           <div><span>Person segmentation</span><span style={{ textAlign: 'right' }}>bundled offline (MediaPipe)</span></div>

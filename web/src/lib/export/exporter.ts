@@ -11,6 +11,7 @@ import { convertSrtToFmAbhaya } from '../captions/fmAbhaya';
 import { sampleZooms } from '../fx/autoZoom';
 import { clipAtTime, clipDuration, sourceTimeForClip, hasSpeedRamp } from '../timeline/project';
 import { composeClipFilter } from '../fx/color';
+import { getCachedVoiceover } from '../audio/tts';
 import { getPersonMask, upscaleMask } from '../recorder/segmenter';
 import { drawCaptionSegment } from './renderCaption';
 import { playSfx, getSharedAudioContext, type SfxName } from '../audio/sfx';
@@ -153,6 +154,22 @@ export async function exportVideo(
   gain.connect(mediaDest);
   gain.connect(audioCtx.destination);
 
+  // ── AI voiceover (Gemini TTS) — cue rendered into the audio mix ─────────
+  let voiceoverSource: AudioBufferSourceNode | null = null;
+  if (project.voiceover) {
+    const voBuffer = getCachedVoiceover(project.voiceover.id);
+    if (voBuffer) {
+      voiceoverSource = audioCtx.createBufferSource();
+      voiceoverSource.buffer = voBuffer;
+      const voGain = audioCtx.createGain();
+      voGain.gain.value = 1;
+      voiceoverSource.connect(voGain).connect(mediaDest);
+      voiceoverSource.start(audioCtx.currentTime + 0.05 + project.voiceover.at);
+    } else {
+      console.warn('[export] voiceover cue has no cached PCM (page was reloaded?) — exporting without it');
+    }
+  }
+
   const { mime, ext } = pickMimeType(settings.container);
   const canvasStream = canvas.captureStream(settings.fps);
   const combined = new MediaStream([
@@ -229,6 +246,7 @@ export async function exportVideo(
 
   sourceVideo.pause();
   try { musicSource?.stop(); } catch { /* already ended */ }
+  try { voiceoverSource?.stop(); } catch { /* already ended */ }
   elementSource.disconnect();
   onProgress?.({ phase: 'finalizing', progress: 0.995, elapsedSec: (performance.now() - startedAt) / 1000 });
   if (recorder.state !== 'inactive') recorder.stop();
