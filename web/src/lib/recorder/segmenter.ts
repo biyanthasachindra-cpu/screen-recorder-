@@ -1,7 +1,9 @@
-// Lazy-loading wrapper around MediaPipe Tasks-Vision SelfieSegmenter.
-// Powers: auto background blur while speaking + one-click text-behind-person.
-// Degrades gracefully: when the model/wasm can't load, callers get `null` and should
-// surface a clear message instead of breaking the export.
+// Person segmentation for auto background blur / text-behind-person / green-screen export.
+// Primary path: MediaPipe Tasks-Vision SelfieSegmenter (remote float16 model, or a
+// user-supplied URL via localStorage['framecast.segmenterModelUrl']).
+// Offline fallback: the bundled legacy SelfieSegmentation engine in ./legacySegmenter.ts
+// (runtime wasm + model committed at /mediapipe/selfie_segmentation/) — no network needed.
+// Force a backend with localStorage['framecast.segmenterBackend'] = 'tasks' | 'legacy'.
 
 export interface PersonMask {
   data: Uint8Array; // 1 = person, 0 = background, length = width*height
@@ -65,8 +67,20 @@ export async function getPersonMask(
   source: HTMLVideoElement | HTMLCanvasElement,
   timestampMs: number,
 ): Promise<PersonMask | null> {
+  const forced =
+    typeof localStorage !== 'undefined' ? localStorage.getItem('framecast.segmenterBackend') : null;
+  if (forced === 'legacy') {
+    const { getLegacyPersonMask } = await import('./legacySegmenter');
+    return getLegacyPersonMask(source);
+  }
   const segmenter = await ensureSegmenter();
-  if (!segmenter) return null;
+  if (!segmenter) {
+    // Bundled offline engine — no network needed.
+    const { getLegacyPersonMask, legacySegmenterFailureReason } = await import('./legacySegmenter');
+    const mask = await getLegacyPersonMask(source);
+    if (!mask) initError = `Tasks-Vision unavailable (${initError}); bundled engine also failed (${legacySegmenterFailureReason() ?? 'unknown'})`;
+    return mask;
+  }
   try {
     const result = segmenter.segmentForVideo(source, Math.max(0, Math.floor(timestampMs)));
     const mask = result?.categoryMask;

@@ -600,7 +600,7 @@ async function drawFrame(
       ctx.drawImage(personCanvas, 0, 0);
     } else if (settings.greenScreen) {
       throw new Error(
-        'Green-screen export needs the person-segmentation model, which could not load in this browser/network. Turn it off or try Chrome with access to storage.googleapis.com.',
+        'Green-screen export could not isolate the person in this browser — neither the remote model nor the bundled offline engine produced a mask. Try Chrome/Edge, or disable green screen.',
       );
     }
   }

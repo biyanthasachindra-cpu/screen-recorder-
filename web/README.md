@@ -12,7 +12,18 @@ npm install          # Node 22, npm 10
 npm run dev          # http://localhost:4173 (bound to 0.0.0.0)
 npm run build        # type-check + production bundle
 npm run smoke        # pure-logic smoke tests (styles, SRT, Sinhala, zooms, Surprise Me, script sync)
+npm run verify       # starts `vite preview` and asserts the built app + bundled model are served
+npm run test:e2e     # Playwright — needs `npx playwright install --with-deps chromium` and network
 ```
+
+## Verification
+
+- `tsc --noEmit` clean · `vite build` clean
+- `npm run smoke` — 50+ pure-logic assertions pass
+- `npm run verify` — 7/7 checks pass (app shell, icon, offline person-segmentation model + wasm)
+- `npm run test:e2e` — Playwright suite in `e2e/` (app shell, caption import, style browser, models page, export guard). First-run Whisper download is opt-in: `FRAMECAST_E2E_WHISPER=1 npm run test:e2e -- --grep @whisper` (downloads 150–500 MB).
+- Person segmentation ships **in the repo**: `@mediapipe/selfie_segmentation` (Apache-2.0) model + runtime under `public/mediapipe/selfie_segmentation/` — green screen / blur / text-behind-person work with zero network. Bundled engine is the fallback when the Tasks-Vision remote model can't load; force either with `localStorage['framecast.segmenterBackend'] = 'tasks' | 'legacy'`.
+
 
 ## Feature map
 

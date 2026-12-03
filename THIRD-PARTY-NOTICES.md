@@ -295,8 +295,12 @@ at <https://github.com/getopenscreen/openscreen/issues>.
   reimplemented for the web renderer with metric-compatible OFL fonts. No GPL
   plugin binaries are bundled; the .mogrt motion-graphics templates were not copied.
 - **MediaPipe Tasks Vision (SelfieSegmenter)** — Apache-2.0, used for auto
-  background blur and text-behind-person. The `vision_wasm` files under
-  `web/public/mediapipe/wasm/` are copied verbatim from the npm package.
+  background blur, text-behind-person and green-screen export. The
+  `selfie_segmentation.tflite` model and the legacy SelfieSegmentation runtime
+  (wasm + solution binaries, ~12 MB) are committed verbatim from the
+  `@mediapipe/selfie_segmentation` npm package under
+  `web/public/mediapipe/selfie_segmentation/` and power the offline engine;
+  `npm run copy:selfie-segmentation` refreshes them. Apache-2.0 © Google LLC.
 - **Abhaya Libre** (Google Fonts, SIL OFL 1.1) — OFL-licensed, metric-compatible
   twin of FM Abhaya used for Sinhala caption typography. Noto Serif Sinhala
   (OFL) and Inter (OFL) are also used. Montserrat, Bebas Neue, Anton, Playfair

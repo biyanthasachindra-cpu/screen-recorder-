@@ -143,4 +143,4 @@ workbench/fixtures/
 tmp_handoff.md
 
 # Optional offline copy of MediaPipe wasm (npm run copy:mediapipe)
-web/public/mediapipe/
+web/public/mediapipe/wasm/
