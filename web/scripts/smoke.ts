@@ -250,5 +250,31 @@ ok('auto-segment: RMS detector finds the 1.5s silent gap', silences.some((iv) =>
 const phraseLang = segmentWordsIntoPhrases([mk('අපි', 0, 0.4), mk('captions', 0.45, 0.8)], [], {});
 ok('auto-segment: mixed Sinhala+Latin captions flagged mixed', phraseLang[0]?.lang === 'mixed');
 
+// 14) Bunny's auto-caption engine port: cleanLoops + speech pieces
+import { cleanLoops } from '../src/lib/captions/cleanLoops';
+import { loudnessDb, speechWindowsRms, speechPieces, estimateSpeechThreshold } from '../src/lib/captions/speechPieces';
+const w = (text: string, start: number, end: number) => ({ id: `c-${start}`, text, start, end, confidence: 0.9 });
+const loops = cleanLoops([w('එන', 0, 0.2), w('එන', 0.21, 0.41), w('එන', 0.42, 0.62), w('එන', 0.63, 0.83)]);
+ok('cleanLoops: 4x loop collapses to 2', loops.length === 2, `kept=${loops.length}`);
+const dupPhrase = cleanLoops(Array.from({ length: 8 }, (_, i) => w(['a','b','c','d'][i % 4], i * 0.3, i * 0.3 + 0.28)));
+ok('cleanLoops: repeated 4-word phrase spliced to one copy', dupPhrase.length === 4, `kept=${dupPhrase.length}`);
+const symbols = cleanLoops([w('༼', 0, 0.2), w('text', 0.3, 0.6)]);
+ok('cleanLoops: symbol-only word dropped', symbols.length === 1 && symbols[0].text === 'text');
+// loudness + pieces on synthetic signal: 2 speech blocks in 10 s of quiet
+const sr2 = 16000, dur = 10;
+const sig = new Float32Array(sr2 * dur);
+for (let i = 0; i < dur * 50; i++) {
+  const t0 = Math.floor(i * sr2 / 50), t1 = Math.floor((i + 1) * sr2 / 50);
+  const inSpeech = (i >= 25 && i < 150) || (i >= 300 && i < 400);  // 0.5–3 s and 6–8 s
+  for (let j = t0; j < t1; j++) sig[j] = inSpeech ? 0.18 * Math.sin(2 * Math.PI * 180 * (j / sr2)) : 0.0002 * Math.sin(j);
+}
+const loud = loudnessDb(sig, sr2);
+const windows = speechWindowsRms(loud.db);
+ok('speech pieces: speech blocks detected', Array.isArray(windows) && windows!.length >= 1, JSON.stringify(windows));
+const pieces = speechPieces(loud.db, windows, 100, 600);
+ok('speech pieces: at least one piece with air padding inside bounds', pieces.length >= 1 && pieces.every((p) => p.from >= 0 && p.to <= loud.db.length));
+const th = estimateSpeechThreshold(loud.db);
+ok('speech pieces: threshold adapts into sane range', th >= -45 && th <= -28, `th=${th.toFixed(1)}dB`);
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

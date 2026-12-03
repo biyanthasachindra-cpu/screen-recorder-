@@ -320,3 +320,16 @@ at <https://github.com/getopenscreen/openscreen/issues>.
 - **Changes**: ported to TypeScript modules for the web app; ffmpeg `silencedetect` replaced by an
   in-browser RMS energy detector over the decoded 16 kHz mono track; `CaptionWord` model kept
   (seconds at the boundary); sentence-end regex extended with Sinhala danda (।॥)
+
+## Bunny's Caption Plugin (speech-piece chunking + Whisper loop cleanup)
+
+- **Source**: https://github.com/uday629/Bunnys-Caption-Plugin
+- **License**: MIT — Copyright (c) Bunnys Framelab. Authorized by the project owner for use in this app.
+- **Used in**: `web/src/lib/captions/speechPieces.ts` (20 ms loudness profile, adaptive speech
+  threshold, speech windows with <1 s merge, blip filter, pause-centred piece cutting with edge padding)
+  and `web/src/lib/captions/cleanLoops.ts` (time-slot burst drop, character-loop collapse, duplicate-word cap,
+  repeated 3–8 word phrase splicing, symbol-only word filtering)
+- **Changes**: ported from the CEP/Node desktop extension to pure TypeScript for the browser;
+  whisper.cpp binary invocation replaced by transformers.js `automatic-speech-recognition` per piece;
+  Silero VAD gating replaced by an adaptive loudness threshold over the decoded 16 kHz mono track;
+  Latin+Sinhala (U+0D80–U+0DFF) content ranges used in `cleanLoops`

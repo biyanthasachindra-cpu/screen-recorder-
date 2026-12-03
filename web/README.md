@@ -46,6 +46,7 @@ npm run test:e2e     # Playwright — needs `npx playwright install --with-deps 
 - **Saved looks** — one-click preset library: stores caption font/timing/size + export resolution, backdrop, padding, corners, shadow, SFX and music per named look, applied instantly (Capptivo-style presets).
 
 ### 💬 AI Captions — Sinhala-first
+- **Bunny's auto-caption engine (ported)** — speech is cut at pauses into short pieces (loudness-gated, 4 s/12 s profile for non-English) that Whisper transcribes independently with offset word times, plus loop/hallucination cleanup (time-slot bursts, character loops, duplicate words, repeated 3–8 word phrases) — dramatically more reliable on fast Sinhala + music.
 - **Phrase-aware automatic captions** — captions break on sentence ends (incl. Sinhala danda), natural word pauses (≥700 ms), acoustic silences (≥1.5 s, RMS-detected in-browser) and a 12 s cap; tiny phrases auto-merge and spans never overlap. Ported from Capptivo's MIT auto-caption engine (`lib/captions/autoSegment.ts`).
 - **Word-by-word captions** with millisecond timings, powered locally in your browser by **Whisper** (WebGPU → WASM fallback, quantized):
   - `SinhaSpeech/whisper-small-sinhala-run12-best` *(default)*

@@ -5,6 +5,8 @@
 import type { CaptionSegment, CaptionWord } from '../../types';
 import { uid } from './srt';
 import { detectSilencesRms, segmentWordsIntoPhrases } from './autoSegment';
+import { cleanLoops } from './cleanLoops';
+import { loudnessDb, speechWindowsRms, speechPieces } from './speechPieces';
 
 export interface TranscribeProgress {
   status: string;
@@ -94,15 +96,17 @@ function toSegments(
   layer: 'primary' | 'secondary',
   styleId: string,
 ): CaptionSegment[] {
-  const words: CaptionWord[] = chunks
-    .filter((c) => (c.text || '').trim().length > 0 && Array.isArray(c.timestamp))
-    .map((c, i) => ({
-      id: uid('w') + '-' + i,
-      text: c.text.trim(),
-      start: c.timestamp[0] ?? 0,
-      end: c.timestamp[1] ?? (c.timestamp[0] ?? 0) + 0.3,
-      confidence: 0.9,
-    }));
+  const words: CaptionWord[] = cleanLoops(
+    chunks
+      .filter((c) => (c.text || '').trim().length > 0 && Array.isArray(c.timestamp))
+      .map((c, i) => ({
+        id: uid('w') + '-' + i,
+        text: c.text.trim(),
+        start: c.timestamp[0] ?? 0,
+        end: c.timestamp[1] ?? (c.timestamp[0] ?? 0) + 0.3,
+        confidence: 0.9,
+      })),
+  );
   const silences = audio ? detectSilencesRms(audio, 16000) : [];
   return segmentWordsIntoPhrases(words, silences, {}, layer, styleId);
 }
@@ -137,6 +141,10 @@ export async function transcribeAudio(
       }),
     );
 
+  const audio = await decodeToMono16k(blob);
+  const language = opts.language ?? (opts.model.includes('sinhala') ? 'si' : undefined);
+  const isEnglish = language === 'en';
+
   let transcriber: any;
   let usedModel = opts.model;
   try {
@@ -149,25 +157,47 @@ export async function transcribeAudio(
     transcriber = await build('Xenova/whisper-small', 'q8');
   }
 
-  const audio = await decodeToMono16k(blob);
-  const language = opts.language ?? (usedModel.includes('sinhala') ? 'si' : undefined);
-
-  const output = await transcriber(audio, {
-    return_timestamps: 'word',
-    chunk_length_s: 30,
-    stride_length_s: 5,
-    task: opts.task ?? 'transcribe',
-    ...(language ? { language } : {}),
+  // Speech-piece chunking (port of the desktop plugin's pipeline): short pieces are
+  // transcribed independently and word times offset, which keeps fast/Sinhala + music
+  // speech from stalling or looping inside Whisper's long windows.
+  const { db } = loudnessDb(audio, 16000);
+  const speech = speechWindowsRms(db);
+  const pieces = speechPieces(db, speech, isEnglish ? 500 : 200, isEnglish ? 1400 : 600);
+  opts.onProgress?.({
+    status: pieces.length > 1 ? `transcribing ${pieces.length} speech pieces…` : 'transcribing…',
   });
-
-  const chunks: { text: string; timestamp: [number, number] }[] =
-    (output?.chunks as any[])?.map((c) => ({
-      text: String(c?.text ?? ''),
-      timestamp: [Number(c?.timestamp?.[0] ?? 0) || 0, Number(c?.timestamp?.[1] ?? 0) || 0],
-    })) ?? [];
+  const hopSamples = Math.round(16000 / 50);
+  const chunks: { text: string; timestamp: [number, number] }[] = [];
+  const pLang = usedModel.includes('sinhala') ? 'si' : language;
+  for (let i = 0; i < pieces.length; i += 1) {
+    const piece = pieces[i];
+    const from = piece.from * hopSamples;
+    const to = Math.min(audio.length, piece.to * hopSamples);
+    const slice = audio.slice(from, to);
+    const at = piece.from * 0.02;
+    try {
+      const output = await transcriber(slice, {
+        return_timestamps: 'word',
+        task: opts.task ?? 'transcribe',
+        ...(pLang ? { language: pLang } : {}),
+      });
+      for (const c of (output?.chunks as any[]) ?? []) {
+        const start = Number(c?.timestamp?.[0] ?? 0);
+        const end = Number(c?.timestamp?.[1] ?? 0);
+        chunks.push({
+          text: String(c?.text ?? ''),
+          timestamp: [at + (Number.isFinite(start) ? start : 0), at + (Number.isFinite(end) ? end : (Number.isFinite(start) ? start : 0) + 0.3)],
+        });
+      }
+      opts.onProgress?.({ status: 'transcribing', progress: Math.round(((i + 1) / pieces.length) * 100) });
+    } catch (pieceErr: any) {
+      console.warn(`[whisper] piece ${i + 1}/${pieces.length} failed:`, pieceErr);
+      opts.onProgress?.({ status: `piece ${i + 1} failed (continuing)` });
+    }
+  }
 
   const segments = toSegments(chunks, audio, 'primary', 'classic-white');
-  return { segments, raw: { model: usedModel, language } };
+  return { segments, raw: { model: usedModel, language: pLang ?? language } };
 }
 
 export const NLLB_LANGS = {
