@@ -471,10 +471,16 @@ function drawBackdrop(
   vh: number,
   width: number,
   height: number,
-  kind: 'blur' | 'sunset' | 'ocean' | 'studio' | 'light' | 'black',
+  kind: 'blur' | 'sunset' | 'ocean' | 'studio' | 'light' | 'black' | 'custom',
+  customColor?: string,
 ): void {
   if (kind === 'black') {
     ctx.fillStyle = '#050507';
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
+  if (kind === 'custom') {
+    ctx.fillStyle = customColor && /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(customColor) ? customColor : '#1e293b';
     ctx.fillRect(0, 0, width, height);
     return;
   }
@@ -627,7 +633,7 @@ async function drawFrame(
     ctx.fillStyle = '#00ff00';
     ctx.fillRect(0, 0, width, height);
   } else {
-    drawBackdrop(ctx, video, vw, vh, width, height, settings.background ?? 'blur');
+    drawBackdrop(ctx, video, vw, vh, width, height, settings.background ?? 'blur', settings.backgroundColor);
   }
 
   // Composition: shrink the screen-recording frame into the scene with padding,
@@ -682,6 +688,11 @@ async function drawFrame(
       ctx.globalAlpha = 0.35 + transitionProgress * 0.65;
     } else if (transition.kind === 'blur') {
       ctx.filter = `blur(${Math.round((1 - transitionProgress) * 16)}px)`;
+    } else if (transition.kind === 'wipe') {
+      // Left-to-right reveal of the incoming clip (reveal over the backdrop)
+      ctx.beginPath();
+      ctx.rect(0, 0, Math.max(1, Math.round(width * transitionProgress)), height);
+      ctx.clip();
     }
   }
   // Per-clip colour filter (CapCut Filters/Adjust) — composes with any

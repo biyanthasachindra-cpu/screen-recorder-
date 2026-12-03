@@ -474,6 +474,8 @@ export default function EditorView() {
 
   const clipFilterStr = useMemo(() => composeClipFilter(activeClip), [activeClip]);
 
+  const wrapperClipPath = activeTransition?.kind === 'wipe' ? `inset(0 ${(1 - transitionProgress) * 100}% 0 0)` : undefined;
+
   const wrapperTransform = useMemo(() => {
     let s = zoom.scale;
     let x = (0.5 - zoom.x) * (s - 1) * 100;
@@ -616,7 +618,7 @@ export default function EditorView() {
     <div className="editor-layout">
       {/* ── Preview ── */}
       <div className="editor-preview-pane" ref={stageRef}>
-        <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', transform: wrapperTransform, transition: playing ? 'none' : 'transform 0.35s ease' }}>
+        <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', transform: wrapperTransform, clipPath: wrapperClipPath, transition: playing ? 'none' : 'transform 0.35s ease' }}>
           {region ? (
             <div style={{ position: 'absolute', left: region.innerLeft, top: region.innerTop, width: region.innerW, height: region.innerH, transform: region.rot ? `rotate(${region.rot}deg)` : undefined, transformOrigin: 'center' }}>
               <video

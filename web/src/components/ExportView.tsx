@@ -41,6 +41,7 @@ const COMPOSITION_BACKGROUNDS: { id: ExportSettings['background']; label: string
   { id: 'studio', label: 'Studio', css: 'radial-gradient(circle at 50% 40%, #2b2b33, #0b0b10)' },
   { id: 'light', label: 'Paper', css: 'linear-gradient(180deg,#f5f3ee,#d9d5cb)' },
   { id: 'black', label: 'Black', css: '#050507' },
+  { id: 'custom', label: 'Custom', css: '#1e293b' },
 ];
 
 export default function ExportView() {
@@ -279,7 +280,7 @@ export default function ExportView() {
               <button
                 key={bg.id}
                 className={`comp-swatch ${exportSettings.background === bg.id ? 'active' : ''}`}
-                style={{ background: bg.css }}
+                style={{ background: bg.id === 'custom' ? exportSettings.backgroundColor : bg.css }}
                 onClick={() => setExportSettings({ background: bg.id })}
                 title={bg.label}
                 aria-label={`Backdrop ${bg.label}`}
@@ -287,6 +288,18 @@ export default function ExportView() {
                 <span>{bg.label}</span>
               </button>
             ))}
+            {exportSettings.background === 'custom' && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, alignSelf: 'center', fontSize: 11 }} className="dim">
+                <input
+                  type="color"
+                  value={exportSettings.backgroundColor}
+                  onChange={(e) => setExportSettings({ backgroundColor: e.target.value })}
+                  aria-label="Backdrop colour"
+                  style={{ width: 40, height: 28, padding: 0, border: '1px solid var(--border-strong)', borderRadius: 6, background: 'transparent', cursor: 'pointer' }}
+                />
+                <span style={{ fontVariantNumeric: 'tabular-nums' }}>{exportSettings.backgroundColor}</span>
+              </label>
+            )}
           </div>
           {([
             { key: 'videoPadding', label: 'Padding', max: 0.18, fmt: (v: number) => `${Math.round(v * 100)}%` },

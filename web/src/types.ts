@@ -139,7 +139,8 @@ export interface ExportSettings {
   includeSfx: boolean;
   music: 'none' | 'colombo-nights' | 'tropical-drift' | 'rising-waves';
   musicGain: number;
-  background: 'blur' | 'sunset' | 'ocean' | 'studio' | 'light' | 'black';
+  background: 'blur' | 'sunset' | 'ocean' | 'studio' | 'light' | 'black' | 'custom';
+  backgroundColor: string; // used when background === 'custom'
   videoPadding: number;   // 0..0.18 fraction shrunk from the frame edges
   cornerRadius: number;   // 0..0.09 fraction of the content width
   shadow: number;         // 0..1 strength of the drop shadow under the frame

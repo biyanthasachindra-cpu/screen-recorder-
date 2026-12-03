@@ -70,6 +70,7 @@ const defaultExport: ExportSettings = {
   music: 'none' as const,
   musicGain: 0.3,
   background: 'blur' as const,
+  backgroundColor: '#1e293b',
   videoPadding: 0.05,
   cornerRadius: 0.032,
   shadow: 0.5,
