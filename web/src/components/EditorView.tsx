@@ -17,6 +17,7 @@ import {
   ChevronRight,
   FolderOpen,
   Film,
+  Camera,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
@@ -287,6 +288,25 @@ export default function EditorView() {
     }
   };
 
+  const captureFrameNow = async () => {
+    if (!project.sourceUrl) return;
+    const dataUrl = await captureFrameAt(project.sourceUrl, tRef.current);
+    if (!dataUrl) {
+      toast('error', 'Frame capture failed for this moment');
+      return;
+    }
+    mutateProject((p) => ({
+      ...p,
+      assets: {
+        frames: [
+          ...p.assets.frames,
+          { id: uid('frame'), at: tRef.current, dataUrl, auto: false, label: `Manual @ ${fmtTime(tRef.current)}` },
+        ],
+      },
+    }));
+    toast('success', 'Frame captured at playhead');
+  };
+
   if (!project.sourceUrl) {
     return (
       <div className="main-area" style={{ alignItems: 'center', justifyContent: 'center' }}>
@@ -546,6 +566,10 @@ export default function EditorView() {
             <button className="btn btn-sm btn-ghost" onClick={undo}>Undo</button>
             <button className="btn btn-sm btn-ghost" onClick={redo}>Redo</button>
             <button className="btn btn-sm" onClick={() => splitAtTime(tRef.current)}><Scissors size={13} /> Split</button>
+            <button className="btn btn-sm btn-ghost" onClick={captureFrameNow} title="Capture a frame at the playhead"><Camera size={13} /> Frame</button>
+            <button className="btn btn-sm btn-ghost" onClick={analyzeScenes} disabled={analysing} title="AI scene-cut detection + automatic frame capture">
+              {analysing ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />} {analysing ? 'AI scan…' : 'AI scan'}
+            </button>
             <button className="btn btn-sm btn-ghost" onClick={() => setStep('captions')}>Captions →</button>
           </div>
         </div>
@@ -591,6 +615,37 @@ export default function EditorView() {
               </div>
             </div>
 
+            {/* Frames lane */}
+            <div className="track-row" style={{ height: 40 }}>
+              <div className="track-label" style={{ display: 'flex', alignItems: 'center', gap: 4 }}><Camera size={11} /> Frames<span className="faint" style={{ fontSize: 9, marginLeft: 4 }}>{project.assets.frames.length}</span></div>
+              <div className="track-lane">
+                {project.assets.frames.length === 0 ? (
+                  <button className="lane-empty" onClick={analyzeScenes} disabled={analysing}>
+                    {analysing ? 'AI scene scan running…' : 'No captured frames yet — click to run AI scene scan (or “Frame” in the toolbar)'}
+                  </button>
+                ) : (
+                  project.assets.frames.map((f) => (
+                    <button
+                      key={f.id}
+                      className="frame-marker"
+                      data-auto={f.auto}
+                      style={{ left: f.at * pxPerSec }}
+                      title={`${f.label} — click to download`}
+                      onClick={() => {
+                        const a = document.createElement('a');
+                        a.href = f.dataUrl;
+                        a.download = `${f.id}.jpg`;
+                        a.click();
+                      }}
+                      aria-label={`Captured frame ${f.label}`}
+                    >
+                      <Camera size={12} />
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+
             {/* Zoom lane */}
             <div className="track-row zoom-lane">
               <div className="track-label" style={{ display: 'flex', alignItems: 'center', gap: 4 }}><ZoomIn size={11} /> Zoom</div>
@@ -613,6 +668,11 @@ export default function EditorView() {
             <div className="track-row" style={{ height: 46 }}>
               <div className="track-label">Captions</div>
               <div className="track-lane">
+                {primaryCaptionCount === 0 && (
+                  <button className="lane-empty" onClick={() => setStep('captions')}>
+                    No AI captions yet — click here to generate word-by-word Sinhala / English captions
+                  </button>
+                )}
                 {project.captions.filter((s) => s.layer === 'primary').map((seg) => {
                   const start = seg.words[0]?.start ?? 0;
                   const end = seg.words[seg.words.length - 1]?.end ?? start + 1;

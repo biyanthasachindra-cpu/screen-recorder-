@@ -498,3 +498,9 @@ input, select, textarea { font-family: var(--font-ui); color: inherit; }
 .ai-chip strong { color: var(--gold); font-weight: 800; }
 .ai-chip.green { border-color: rgba(61,220,132,0.45); color: #8ff0b8; }
 .ai-chip.green strong { color: var(--green); }
+
+/* Timeline lanes: empty-state hints and frame markers */
+.lane-empty { position: absolute; inset: 4px; display: flex; align-items: center; justify-content: center; border: 1px dashed var(--border-strong); border-radius: 7px; background: transparent; color: var(--text-faint); font-size: 10px; cursor: pointer; text-align: center; padding: 0 12px; transition: color .15s, border-color .15s; }
+.lane-empty:hover { color: var(--text-dim); border-color: var(--gold-border); }
+.frame-marker { position: absolute; top: 50%; transform: translate(-50%, -50%); width: 22px; height: 22px; border-radius: 6px; background: rgba(245,197,24,0.14); border: 1px solid rgba(245,197,24,0.5); color: var(--gold); display: grid; place-items: center; cursor: pointer; z-index: 3; }
+.frame-marker[data-auto='true'] { background: rgba(74,163,255,0.14); border-color: rgba(74,163,255,0.55); color: #7cc4ff; }
