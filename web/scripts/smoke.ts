@@ -7,6 +7,7 @@ import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trim
 import { FILTER_PRESETS, composeClipFilter, adjustCss, ADJUST_DEFAULTS } from '../src/lib/fx/color';
 import { setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor } from '../src/lib/timeline/project';
 import { applyChromaKey, parseHexColor } from '../src/lib/fx/chromaKey';
+import { speechIntervals, silenceRanges, mapTimeThroughCuts, removeSilences } from '../src/lib/timeline/silenceCut';
 import { setChromaKey } from '../src/lib/timeline/project';
 import { pcm16ToFloat32, base64ToBytes, GEMINI_VOICES, TTS_SAMPLE_RATE } from '../src/lib/audio/tts';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
@@ -193,6 +194,35 @@ const keyOn = setChromaKey(project, clip.id, { strength: 3 });
 ok('chroma strength clamps and enables', keyOn.clips[0].chromaKey !== null && keyOn.clips[0].chromaKey!.strength === 1);
 const keyOff = setChromaKey(keyOn, keyOn.clips[0].id, null);
 ok('chroma key clears', keyOff.clips[0].chromaKey === undefined);
+
+// 5g) Silence removal — intervals, ranges, time mapping, full retime
+const ivs = speechIntervals([{ start: 1, end: 5 }, { start: 4.5, end: 9 }, { start: 12, end: 14 }], 0.15);
+ok('overlapping words merge into one interval', ivs.length === 2 && ivs[0][0] === 0.85 && Math.abs(ivs[0][1] - 9.15) < 1e-9);
+const rngs = silenceRanges([[0, 5], [10, 12]], 20, 1.0);
+ok('silence ranges catch the gap + tail', rngs.length === 2 && rngs[0][0] === 5 && rngs[0][1] === 10 && rngs[1][0] === 12 && rngs[1][1] === 20);
+ok('leading silence is cut', silenceRanges([[3, 8]], 10, 2.0)[0][0] === 0);
+ok('short gaps survive', silenceRanges([[0, 5], [5.5, 10]], 10, 1.0).length === 0);
+ok('time maps through cuts', Math.abs(mapTimeThroughCuts(30, [[20, 40]]) - 20) < 1e-9 && Math.abs(mapTimeThroughCuts(50, [[20, 40]]) - 30) < 1e-9 && Math.abs(mapTimeThroughCuts(10, [[20, 40]]) - 10) < 1e-9);
+
+// Full pipeline: 60s clip, words at 0-5 / 10-20 / 40-50 → cuts the silences
+const mkWord = (id: string, start: number, end: number) => ({ id, text: 'w' + id, start, end, confidence: 0.9 });
+const silenceProject = {
+  ...emptyProject('silence'),
+  sourceUrl: 'blob:x', sourceName: 'x.mp4', sourceDuration: 60, duration: 60,
+  clips: [{ ...createClipFromSource({ ...emptyProject('silence'), sourceUrl: 'blob:x', sourceName: 'x.mp4', sourceDuration: 60, duration: 60 } as never)!, sourceStart: 0, sourceEnd: 60, timelineStart: 0 }],
+  captions: [{
+    id: 'seg1', styleId: 'classic-white', layer: 'primary', lang: 'en' as const,
+    words: [mkWord('1', 0.2, 5), mkWord('2', 10, 20), mkWord('3', 40, 50)],
+  }],
+  zooms: [{ id: 'z1', time: 30, scale: 1.3, x: 0.5, y: 0.5, easing: 'smooth' as const }],
+  sfx: [{ id: 's1', at: 25, sfx: 'whoosh', gain: 0.8 }],
+};
+const cut = removeSilences(silenceProject, { minSilence: 1.0, pad: 0.1 });
+ok('silence removal decomposes clips around gaps', cut.cuts >= 2 && cut.project.clips.length >= 3);
+ok('silence removal shortens the timeline', cut.project.duration < 60 && Math.abs(cut.removedSeconds - (60 - cut.project.duration)) < 0.01);
+ok('caption words shift with the cuts', Math.abs(cut.project.captions[0].words[1].start - (10 - (10 - 5.1))) < 0.6);
+ok('zoom survives and is re-timed', cut.project.zooms.length === 1 && cut.project.zooms[0].time < 30);
+ok('total word order preserved', cut.project.captions[0].words.every((w, i, a) => i === 0 || a[i - 1].start <= w.start));
 ok('TTS sample rate is 24kHz', TTS_SAMPLE_RATE === 24000);
 
 // 6) Surprise Me

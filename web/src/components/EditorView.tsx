@@ -36,12 +36,14 @@ import {
   FileAudio,
   Music2,
   Pipette,
+  VolumeX,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
 import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp } from '../lib/timeline/project';
 import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
 import { CHROMA_PRESETS, CHROMA_DEFAULTS } from '../lib/fx/chromaKey';
+import { removeSilences } from '../lib/timeline/silenceCut';
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
 import { SFX_LIBRARY, getSharedAudioContext, playSfx, type SfxName } from '../lib/audio/sfx';
@@ -187,6 +189,21 @@ export default function EditorView() {
     }
     splitAtTime(parsed);
   };
+  const handleRemoveSilences = (minSilence: number) => {
+    if (primaryCaptionCount === 0) {
+      toast('warn', 'Generate AI captions first — their word timings drive the cuts');
+      return;
+    }
+    mutateProject((p) => {
+      const res = removeSilences(p, { minSilence, pad: 0.15 });
+      toast(
+        res.cuts > 0 ? 'success' : 'info',
+        res.cuts > 0 ? `Removed ${res.removedSeconds.toFixed(1)}s of dead air in ${res.cuts} cut${res.cuts === 1 ? '' : 's'} — captions re-timed` : 'No dead air above the threshold',
+      );
+      return res.project;
+    });
+  };
+
   const handleAddMarker = () => {
     mutateProject((p) => addMarker(p, tRef.current));
     toast('success', `Marker added @ ${fmtTime(tRef.current)}`);
@@ -1267,6 +1284,19 @@ export default function EditorView() {
             />
             <button className="btn btn-sm btn-gold" onClick={applyTransition}>Apply</button>
           </div>
+        </div>
+
+        {/* Remove silences — auto-cut dead air, re-time captions */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><VolumeX size={12} /> De-silence <span style={{ color: 'var(--text-faint)' }}>· AI dead-air cut</span></div>
+          <div className="effect-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+            {([{ label: '0.5s · tight', v: 0.5 }, { label: '0.7s · normal', v: 0.7 }, { label: '1.0s · gentle', v: 1.0 }]).map(({ label, v }) => (
+              <button key={v} className="effect-btn" onClick={() => handleRemoveSilences(v)} title="Cut silences longer than this (word timings drive the boundaries) — undoable">
+                {label}
+              </button>
+            ))}
+          </div>
+          <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>Uses Whisper word timings to find dead air. Captions, zooms, SFX, markers, voiceover and audio cues are re-timed automatically. Undo restores everything.</p>
         </div>
 
         {/* Sound effects */}
