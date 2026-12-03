@@ -367,11 +367,14 @@ export default function ExportView() {
           <div><span>Transitions</span><span>{project.transitions.length}</span></div>
           <div><span>Sound effects</span><span>{project.sfx.length}</span></div>
           <div><span>Frames captured</span><span>{project.assets.frames.length}</span></div>
+          <div><span>AI effects</span><span style={{ textAlign: 'right' }}>{[exportSettings.greenScreen && 'green screen', exportSettings.textBehindPerson && 'text-behind-person', exportSettings.blurBackground && 'blur bg', exportSettings.burnCaptions && 'burned captions'].filter(Boolean).join(' · ') || 'none'}</span></div>
+          <div><span>Person segmentation</span><span style={{ textAlign: 'right' }}>bundled offline (MediaPipe)</span></div>
         </div>
 
         <div className="panel" style={{ marginTop: 14, padding: 12, background: 'var(--panel-2)' }}>
           <div className="h2" style={{ fontSize: 10, marginBottom: 8 }}><Info size={11} style={{ verticalAlign: -1 }} /> Good to know</div>
           <ul style={{ fontSize: 11, color: 'var(--text-dim)', lineHeight: 1.6, paddingLeft: 16 }}>
+            <li>AI person effects (blur / text-behind-person / green screen) run on the bundled offline MediaPipe selfie segmentation model — nothing leaves your machine. Tune the ASR model and Gemini key on <button className="linkish" onClick={() => setStep('models')} style={{ background: 'none', border: 'none', color: 'var(--gold)', cursor: 'pointer', font: 'inherit', padding: 0, textDecoration: 'underline' }}>AI Models</button>.</li>
             <li>MP4 (H.264) is selected automatically in Chrome &amp; Safari; Firefox/others fall back to WebM VP9.</li>
             <li>Abhaya Libre is the open, metric-compatible twin of FM Abhaya used for Sinhala caption rendering. If you have FM Abhaya installed, it will be used via your system font.</li>
             <li>SRT export writes standard SubRip — import into Premiere, DaVinci, CapCut or YouTube.</li>

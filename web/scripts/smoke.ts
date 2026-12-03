@@ -200,5 +200,19 @@ const sameCount = realignWords('ඇපි කතා', oldWords);
 ok('gemini realign: same count keeps exact timings + flags corrected', sameCount.length === 2 && sameCount[0].start === 0 && sameCount[1].end === 1.6 && sameCount.every((w) => w.corrected));
 ok('gemini realign: empty text returns no words', realignWords('   ', oldWords).length === 0);
 
+// 12) AI engine map helpers (Models & Benchmarks board wiring)
+import { captionWords, captionLayersPresent, lowConfidenceWords, speechZoomCount, clickZoomCount, captionModelLabel } from '../src/lib/models/engines';
+const mixedZooms = [
+  { id: 'zoom-1', time: 0, scale: 1.3, x: 0.5, y: 0.5, easing: 'smooth' as const },
+  { id: 'zoom-2', time: 1, scale: 1, x: 0.5, y: 0.5, easing: 'smooth' as const },
+  { id: 'clickzoom-9', time: 2, scale: 1.55, x: 0.5, y: 0.5, easing: 'smooth' as const },
+  { id: 'legacy-zoom', time: 3, scale: 1.2, x: 0.5, y: 0.5, easing: 'smooth' as const },
+];
+ok('speech vs click zoom counts split correctly', speechZoomCount(mixedZooms as any) === 2 && clickZoomCount(mixedZooms as any) === 1);
+const twoLayerProject = { ...emptyProject('t'), captions: [ { ...segs[0], layer: 'primary' }, { ...segs[0], id: 'en-1', layer: 'secondary' } ] } as any;
+ok('caption word/layer stats', captionWords(twoLayerProject) === 3 && captionWords(twoLayerProject, 'secondary') === 3 && captionLayersPresent(twoLayerProject).join(',') === 'primary,secondary');
+ok('low-confidence words detected', lowConfidenceWords(twoLayerProject) === 0);
+ok('caption model label strips org and -best suffix', captionModelLabel('SinhaSpeech/whisper-small-sinhala-run12-best') === 'whisper-small-sinhala-run12');
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

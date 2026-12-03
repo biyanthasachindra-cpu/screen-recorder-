@@ -24,6 +24,7 @@ import { clipAtTime, clipDuration, sourceTimeForTimeline, moveClip } from '../li
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
 import { SFX_LIBRARY, getSharedAudioContext, playSfx, type SfxName } from '../lib/audio/sfx';
+import { captionWords, captionModelLabel, speechZoomCount, clickZoomCount, lowConfidenceWords, geminiKeySet } from '../lib/models/engines';
 import { uid } from '../lib/captions/srt';
 import type { FrameCapture, TransitionKind } from '../types';
 
@@ -301,6 +302,11 @@ export default function EditorView() {
 
   const zoomCount = project.zooms.length;
   const primaryCaptionCount = project.captions.filter((s) => s.layer === 'primary').length;
+  const captionWordCount = captionWords(project);
+  const lowConfCount = lowConfidenceWords(project);
+  const speechZoomsN = speechZoomCount(project.zooms);
+  const clickZoomsN = clickZoomCount(project.zooms);
+  const geminiReady = geminiKeySet();
 
   return (
     <div className="editor-layout">
@@ -342,6 +348,31 @@ export default function EditorView() {
 
       {/* ── Side panel ── */}
       <aside className="panel editor-side">
+        {/* AI at work — live engine status, mirrors the Models page board */}
+        <div className="surprise-card" style={{ background: 'linear-gradient(160deg, rgba(74,163,255,0.10), rgba(180,85,255,0.10))', borderColor: 'rgba(74,163,255,0.35)' }}>
+          <div className="h2" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Sparkles size={13} color="#7cc4ff" /> AI at work</div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '8px 0' }}>
+            <span className={`ai-chip${captionWordCount ? ' green' : ''}`} title="Selected Whisper model on the AI Models page">
+              Whisper: <strong>{captionWordCount ? captionModelLabel(settings.whisperModel) : 'not run yet'}</strong>
+            </span>
+            <span className="ai-chip" title="Speech-timed vs pointer click zoom keyframes">
+              Zooms: <strong>{speechZoomsN} speech · {clickZoomsN} click</strong>
+            </span>
+            <span className="ai-chip" title="Primary caption words timed by Whisper">
+              Words: <strong>{captionWordCount}</strong>{lowConfCount > 0 ? ` (${lowConfCount} to check)` : ''}
+            </span>
+            <span className={`ai-chip${geminiReady ? ' green' : ''}`} title="Optional transcript polish — add your key on the AI Models page">
+              Gemini: <strong>{geminiReady ? 'key saved' : 'not set'}</strong>
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => setStep('captions')}>
+              {captionWordCount ? 'Regenerate captions' : 'Generate AI captions'} <CaptionsSmall />
+            </button>
+            <button className="btn btn-sm btn-ghost" style={{ flex: 1 }} onClick={() => setStep('models')}>AI Models &amp; Benchmarks</button>
+          </div>
+        </div>
+
         {/* Surprise Me */}
         <div className="surprise-card">
           <div className="h2" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Wand2 size={13} /> Surprise Me</div>
@@ -622,4 +653,8 @@ export default function EditorView() {
       </div>
     </div>
   );
+}
+
+function CaptionsSmall() {
+  return <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden style={{ verticalAlign: -2 }}><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h4M7 11h10M7 12h2"/></svg>;
 }
