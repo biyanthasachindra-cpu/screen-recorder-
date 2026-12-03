@@ -6,6 +6,8 @@ import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
 import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration, toggleReverseClip, rotateClip, toggleFlipClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, sourceTimeForClip, setClipSpeed, setClipSpeedCurve, curvePos, hasSpeedRamp } from '../src/lib/timeline/project';
 import { FILTER_PRESETS, composeClipFilter, adjustCss, ADJUST_DEFAULTS } from '../src/lib/fx/color';
 import { setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor } from '../src/lib/timeline/project';
+import { applyChromaKey, parseHexColor } from '../src/lib/fx/chromaKey';
+import { setChromaKey } from '../src/lib/timeline/project';
 import { pcm16ToFloat32, base64ToBytes, GEMINI_VOICES, TTS_SAMPLE_RATE } from '../src/lib/audio/tts';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
 import type { CaptionSegment } from '../src/types';
@@ -179,6 +181,18 @@ ok('pcm16 decode maps full scale', Math.abs(floats[0]) < 1e-9 && Math.abs(floats
 const b64 = base64ToBytes('AAEC/w==');
 ok('base64 decodes bytes', b64.length === 4 && b64[0] === 0 && b64[1] === 1 && b64[2] === 2 && b64[3] === 255);
 ok('8 Gemini prebuilt voices offered', GEMINI_VOICES.length === 8 && new Set(GEMINI_VOICES.map((v) => v.id)).size === 8);
+
+// 5f) Chroma key — distance keyer + setters
+ok('parseHexColor parses 6-digit hex', JSON.stringify(parseHexColor('#00b140')) === '{"r":0,"g":177,"b":64}');
+const keyImg = { width: 3, height: 1, data: new Uint8ClampedArray([0, 177, 64, 255, 250, 250, 250, 255, 90, 200, 110, 255]) } as ImageData;
+applyChromaKey(keyImg, { color: '#00b140', strength: 0.4, feather: 0.35, shadow: 0 });
+ok('exact key pixel keys out', keyImg.data[3] === 0);
+ok('neutral foreground survives', keyImg.data[7] === 255);
+ok('edge pixel keeps partial alpha', keyImg.data[11] > 0 && keyImg.data[11] < 255);
+const keyOn = setChromaKey(project, clip.id, { strength: 3 });
+ok('chroma strength clamps and enables', keyOn.clips[0].chromaKey !== null && keyOn.clips[0].chromaKey!.strength === 1);
+const keyOff = setChromaKey(keyOn, keyOn.clips[0].id, null);
+ok('chroma key clears', keyOff.clips[0].chromaKey === undefined);
 ok('TTS sample rate is 24kHz', TTS_SAMPLE_RATE === 24000);
 
 // 6) Surprise Me

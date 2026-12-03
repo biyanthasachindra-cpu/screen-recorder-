@@ -11,6 +11,7 @@ import { convertSrtToFmAbhaya } from '../captions/fmAbhaya';
 import { sampleZooms } from '../fx/autoZoom';
 import { clipAtTime, clipDuration, sourceTimeForClip, hasSpeedRamp } from '../timeline/project';
 import { composeClipFilter } from '../fx/color';
+import { applyChromaKey } from '../fx/chromaKey';
 import { getCachedVoiceover } from '../audio/tts';
 import { getCachedAudioClip } from '../audio/import';
 import { getPersonMask, upscaleMask } from '../recorder/segmenter';
@@ -471,6 +472,15 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
   }
 }
 
+// Scratch canvas for chroma-keyed frames (module-level: one export at a time)
+let keyScratch: HTMLCanvasElement | null = null;
+function getKeyScratch(): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
+  if (!keyScratch) {
+    keyScratch = document.createElement('canvas');
+  }
+  return { canvas: keyScratch, ctx: keyScratch.getContext('2d')! };
+}
+
 function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
   const radius = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
@@ -484,7 +494,7 @@ function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: n
 
 function drawBackdrop(
   ctx: CanvasRenderingContext2D,
-  video: HTMLVideoElement,
+  video: CanvasImageSource,
   vw: number,
   vh: number,
   width: number,
@@ -596,6 +606,26 @@ async function drawFrame(
   const rsw = regionCrop ? Math.max(2, regionCrop.width * vw) : vw;
   const rsh = regionCrop ? Math.max(2, regionCrop.height * vh) : vh;
 
+  // Chroma key — key the frame once per draw; backdrop and person pass reuse it
+  let frameSource: CanvasImageSource = video;
+  if (regionClip?.chromaKey) {
+    const { canvas, ctx: kctx } = getKeyScratch();
+    if (canvas.width !== vw || canvas.height !== vh) {
+      canvas.width = vw;
+      canvas.height = vh;
+    }
+    kctx.clearRect(0, 0, vw, vh);
+    kctx.drawImage(video, 0, 0, vw, vh);
+    try {
+      const img = kctx.getImageData(0, 0, vw, vh);
+      applyChromaKey(img, regionClip.chromaKey);
+      kctx.putImageData(img, 0, 0);
+      frameSource = canvas;
+    } catch {
+      frameSource = video; // cross-origin taint — skip keying, keep export alive
+    }
+  }
+
   const drawRegion = (
     target: CanvasRenderingContext2D,
     img: CanvasImageSource,
@@ -651,7 +681,7 @@ async function drawFrame(
     ctx.fillStyle = '#00ff00';
     ctx.fillRect(0, 0, width, height);
   } else {
-    drawBackdrop(ctx, video, vw, vh, width, height, settings.background ?? 'blur', settings.backgroundColor);
+    drawBackdrop(ctx, frameSource, vw, vh, width, height, settings.background ?? 'blur', settings.backgroundColor);
   }
 
   // Composition: shrink the screen-recording frame into the scene with padding,
@@ -734,7 +764,7 @@ async function drawFrame(
       ctx.shadowBlur = 0;
       ctx.shadowOffsetY = 0;
     }
-    drawRegion(ctx, video, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, cornerR);
+    drawRegion(ctx, frameSource, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, cornerR);
     ctx.restore();
     if (cornerR > 0) {
       ctx.save();
@@ -745,7 +775,7 @@ async function drawFrame(
       ctx.restore();
     }
   } else {
-    drawRegion(ctx, video, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, 0);
+    drawRegion(ctx, frameSource, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, 0);
   }
   ctx.restore();
   ctx.filter = 'none';
@@ -789,7 +819,7 @@ async function drawFrame(
       personCtx.clearRect(0, 0, width, height);
       personCtx.save();
       if (clipFilter !== 'none') personCtx.filter = clipFilter;
-      drawRegion(personCtx, video, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, cornerR);
+      drawRegion(personCtx, frameSource, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, cornerR);
       personCtx.filter = 'none';
       personCtx.globalCompositeOperation = 'destination-in';
       personCtx.imageSmoothingEnabled = true;

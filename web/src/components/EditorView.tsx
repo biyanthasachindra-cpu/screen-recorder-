@@ -35,11 +35,13 @@ import {
   Volume2,
   FileAudio,
   Music2,
+  Pipette,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
-import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, hasSpeedRamp } from '../lib/timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp } from '../lib/timeline/project';
 import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
+import { CHROMA_PRESETS, CHROMA_DEFAULTS } from '../lib/fx/chromaKey';
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
 import { SFX_LIBRARY, getSharedAudioContext, playSfx, type SfxName } from '../lib/audio/sfx';
@@ -1178,6 +1180,62 @@ export default function EditorView() {
           </p>
         </div>
 
+        {/* Chroma key — key out green/blue screen footage (export-time) */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Pipette size={12} /> Chroma key <span style={{ color: 'var(--text-faint)' }}>· key colour</span></div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, cursor: 'pointer' }} className="dim">
+            <input
+              type="checkbox"
+              checked={Boolean(selectedClip?.chromaKey)}
+              disabled={!selectedClip}
+              onChange={(e) => selectedClipId && mutateProject((p) => setChromaKey(p, selectedClipId, e.target.checked ? { ...CHROMA_DEFAULTS } : null))}
+              aria-label="Enable chroma key"
+            />
+            Key out a solid backdrop (green / blue screen)
+          </label>
+          {selectedClip?.chromaKey && (
+            <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input
+                  type="color"
+                  value={selectedClip.chromaKey.color}
+                  onChange={(e) => selectedClipId && mutateProject((p) => setChromaKey(p, selectedClipId, { color: e.target.value }))}
+                  aria-label="Key colour"
+                  style={{ width: 40, height: 28, padding: 0, border: '1px solid var(--border-strong)', borderRadius: 6, background: 'transparent', cursor: 'pointer' }}
+                />
+                {CHROMA_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    onClick={() => selectedClipId && mutateProject((p) => setChromaKey(p, selectedClipId, { color: preset.color }))}
+                    title={`${preset.label} key`}
+                    aria-label={`${preset.label} key`}
+                    style={{ width: 26, height: 26, borderRadius: 6, background: preset.color, border: selectedClip.chromaKey!.color.toLowerCase() === preset.color ? '2px solid var(--gold)' : '1px solid var(--border-strong)', cursor: 'pointer' }}
+                  />
+                ))}
+                <span style={{ fontSize: 10, fontVariantNumeric: 'tabular-nums' }}>{selectedClip.chromaKey.color}</span>
+              </div>
+              {([
+                { key: 'strength' as const, label: 'Strength' },
+                { key: 'feather' as const, label: 'Feather' },
+                { key: 'shadow' as const, label: 'Shadow' },
+              ]).map(({ key, label }) => (
+                <div key={key} style={{ display: 'grid', gridTemplateColumns: '56px 1fr 34px', gap: 8, alignItems: 'center' }}>
+                  <span className="dim" style={{ fontSize: 10.5 }}>{label}</span>
+                  <input
+                    type="range" min={0} max={1} step={0.01}
+                    value={selectedClip.chromaKey![key]}
+                    onChange={(e) => selectedClipId && mutateProject((p) => setChromaKey(p, selectedClipId, { [key]: Number(e.target.value) }))}
+                    aria-label={label}
+                  />
+                  <span style={{ fontSize: 10, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Math.round(selectedClip.chromaKey![key] * 100)}</span>
+                </div>
+              ))}
+              <button className="btn btn-sm btn-ghost" onClick={() => selectedClipId && mutateProject((p) => setChromaKey(p, selectedClipId, null))}>Remove chroma key</button>
+            </div>
+          )}
+          <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>Per-pixel keyer (RGB distance + despill) applied at export — preview shows props only. Strength widens the keyed range, Feather softens the edge, Shadow retains dark floor shadows. Heavy on 4K sources.</p>
+        </div>
+
         {/* Transitions */}
         <div>
           <div className="h2" style={{ marginBottom: 8 }}>Transitions</div>
@@ -1316,6 +1374,7 @@ export default function EditorView() {
                         {clip.flipH && <FlipHorizontal2 size={10} aria-label="Mirrored horizontally" />}
                         {clip.flipV && <FlipVertical2 size={10} aria-label="Mirrored vertically" />}
                         {clip.crop && <Crop size={10} aria-label="Cropped" />}
+                        {clip.chromaKey && <Pipette size={10} aria-label="Chroma key" />}
                         {hasSpeedRamp(clip) && <Zap size={10} aria-label="Speed ramp" />}
                       </div>
                       {(clip.speed ?? 1) !== 1 && <div className="clip-speed">{(clip.speed ?? 1).toFixed(2)}×</div>}

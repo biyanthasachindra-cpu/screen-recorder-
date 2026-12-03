@@ -1,7 +1,7 @@
 // Timeline project model operations: splitting, ripple delete, trimming,
 // clip insertion. All operations are pure functions over the project.
 
-import type { ClipTransition, ClipAdjust, CropRect, Project, SpeedCurveId, VideoClip, ZoomKeyframe } from '../../types';
+import type { ClipTransition, ClipAdjust, ChromaKeySettings, CropRect, Project, SpeedCurveId, VideoClip, ZoomKeyframe } from '../../types';
 import { uid } from '../captions/srt';
 
 export function emptyProject(name = 'Untitled Project'): Project {
@@ -212,6 +212,31 @@ export function setClipAdjust(project: Project, clipId: string, patch: Partial<C
         saturation: clampNum(patch.saturation, 0, 2, cur.saturation),
         temperature: clampNum(patch.temperature, -1, 1, cur.temperature),
         tint: clampNum(patch.tint, -1, 1, cur.tint),
+      },
+    };
+  });
+}
+
+export function setChromaKey(
+  project: Project,
+  clipId: string,
+  patch: Partial<ChromaKeySettings> | null,
+): Project {
+  const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+  return mutateClipById(project, clipId, (c) => {
+    if (patch === null) {
+      const next = { ...c };
+      delete next.chromaKey;
+      return next;
+    }
+    const cur = c.chromaKey ?? { color: '#00b140', strength: 0.4, feather: 0.35, shadow: 0.3 };
+    return {
+      ...c,
+      chromaKey: {
+        color: typeof patch.color === 'string' ? patch.color : cur.color,
+        strength: clamp01(patch.strength ?? cur.strength),
+        feather: clamp01(patch.feather ?? cur.feather),
+        shadow: clamp01(patch.shadow ?? cur.shadow),
       },
     };
   });

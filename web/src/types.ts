@@ -68,6 +68,13 @@ export interface VoiceoverCue {
   duration: number; // seconds
 }
 
+export interface ChromaKeySettings {
+  color: string; // hex, e.g. '#00b140' (green) or '#004de6' (blue)
+  strength: number; // 0..1 — how far from the key colour pixels are removed
+  feather: number; // 0..1 — softness of the removal edge
+  shadow: number; // 0..1 — retain dark foreground-cast shadows near the floor
+}
+
 export interface ClipAdjust {
   brightness: number;
   contrast: number;
@@ -94,6 +101,7 @@ export interface VideoClip {
   filterId?: string; // colour filter preset id (see lib/fx/color.ts)
   filterIntensity?: number; // 0..1
   adjust?: ClipAdjust; // basic correction: brightness/contrast/saturation/temperature/tint
+  chromaKey?: ChromaKeySettings | null; // key out a solid colour backdrop (green/blue screen)
 }
 
 export interface FrameCapture {
