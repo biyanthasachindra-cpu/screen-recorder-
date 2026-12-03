@@ -4,6 +4,7 @@
 
 import type { CaptionSegment, CaptionWord } from '../../types';
 import { uid } from './srt';
+import { detectSilencesRms, segmentWordsIntoPhrases } from './autoSegment';
 
 export interface TranscribeProgress {
   status: string;
@@ -80,8 +81,16 @@ async function decodeToMono16k(blob: Blob): Promise<Float32Array> {
   return rendered.getChannelData(0);
 }
 
+/**
+ * Convert Whisper word chunks into caption segments using phrase-aware automatic
+ * segmentation (ported from the Capptivo MIT auto-caption engine): sentence ends,
+ * ≥700 ms word pauses, acoustic silences ≥1.5 s (RMS-detected in-browser) and a
+ * 12 s runaway cap break phrases; tiny phrases are merged; spans are padded to
+ * neighbour midpoints. No manual timing needed.
+ */
 function toSegments(
   chunks: { text: string; timestamp: [number, number] }[],
+  audio: Float32Array | null,
   layer: 'primary' | 'secondary',
   styleId: string,
 ): CaptionSegment[] {
@@ -94,32 +103,8 @@ function toSegments(
       end: c.timestamp[1] ?? (c.timestamp[0] ?? 0) + 0.3,
       confidence: 0.9,
     }));
-
-  // Group words into caption lines: max 8 words or 2.8s per line
-  const segments: CaptionSegment[] = [];
-  let current: CaptionWord[] = [];
-  let segStart = 0;
-  const flush = () => {
-    if (!current.length) return;
-    const text = current.map((w) => w.text).join(' ');
-    segments.push({
-      id: uid('seg'),
-      words: current,
-      styleId,
-      layer,
-      lang: /[඀-෿]/.test(text) ? (/[a-zA-Z]/.test(text) ? 'mixed' : 'si') : 'en',
-    });
-    current = [];
-  };
-  for (const w of words) {
-    if (!current.length) segStart = w.start;
-    current.push(w);
-    const dur = w.end - segStart;
-    const text = current.map((x) => x.text).join(' ');
-    if (current.length >= 8 || dur >= 2.8 || /[.!?।]$/.test(text)) flush();
-  }
-  flush();
-  return segments;
+  const silences = audio ? detectSilencesRms(audio, 16000) : [];
+  return segmentWordsIntoPhrases(words, silences, {}, layer, styleId);
 }
 
 export async function transcribeAudio(
@@ -181,7 +166,7 @@ export async function transcribeAudio(
       timestamp: [Number(c?.timestamp?.[0] ?? 0) || 0, Number(c?.timestamp?.[1] ?? 0) || 0],
     })) ?? [];
 
-  const segments = toSegments(chunks, 'primary', 'classic-white');
+  const segments = toSegments(chunks, audio, 'primary', 'classic-white');
   return { segments, raw: { model: usedModel, language } };
 }
 

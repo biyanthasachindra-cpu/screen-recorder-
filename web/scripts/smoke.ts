@@ -214,5 +214,41 @@ ok('caption word/layer stats', captionWords(twoLayerProject) === 3 && captionWor
 ok('low-confidence words detected', lowConfidenceWords(twoLayerProject) === 0);
 ok('caption model label strips org and -best suffix', captionModelLabel('SinhaSpeech/whisper-small-sinhala-run12-best') === 'whisper-small-sinhala-run12');
 
+// 13) Phrase-aware auto caption segmentation (Capptivo MIT port)
+import { segmentWordsIntoPhrases, detectSilencesRms, endsSentence, padSpansMs } from '../src/lib/captions/autoSegment';
+const mk = (text: string, start: number, end: number) => ({ id: `t-${start}`, text, start, end, confidence: 0.9 });
+// sentence-end split
+const s1 = segmentWordsIntoPhrases([mk('අපි', 0, 0.4), mk('ගියෙමු.', 0.45, 0.9), mk('හොඳින්', 1.0, 1.4)], [], {});
+ok('auto-segment: sentence end splits phrases', s1.length === 2, `phrases=${s1.length}`);
+// pause split (700 ms default)
+const s2 = segmentWordsIntoPhrases([mk('word', 0, 0.3), mk('gap', 1.5, 1.8)], [], {});
+ok('auto-segment: 700ms+ word gap splits phrases', s2.length === 2);
+// short words merge (both <800 ms, gap small)
+const s3 = segmentWordsIntoPhrases([mk('hi', 0, 0.2), mk('there', 0.3, 0.5)], [], {});
+ok('auto-segment: short adjacent phrases merge', s3.length === 1, `phrases=${s3.length}`);
+// hallucination drop inside a long silence
+const s4 = segmentWordsIntoPhrases(
+  [mk('අපි', 0, 0.5), mk('ghost', 2.0, 2.4), mk('live', 4.0, 4.5)],
+  [{ startMs: 1500, endMs: 3500 }],
+  {},
+);
+ok('auto-segment: words inside long silence are dropped', s4.flatMap((x) => x.words).every((w) => w.text !== 'ghost'));
+// padding keeps phrases non-overlapping
+const spans = [{ startMs: 1000, endMs: 2000 }, { startMs: 2200, endMs: 3000 }];
+padSpansMs(spans, 80);
+ok('auto-segment: padded spans never overlap', spans[0].endMs <= spans[1].startMs && spans[0].startMs >= 0);
+ok('auto-segment: endsSentence — danda ends, Dr. and initialisms do not (ported semantics)', endsSentence('අවසන්।') === true && endsSentence('Dr.') === false && endsSentence('U.S.A.') === false && endsSentence('එය අවසන්.') === true);
+// RMS silence detector finds a mid gap in synthetic audio
+const sr = 16000;
+const audio = new Float32Array(sr * 6);
+for (let i = 0; i < audio.length; i++) {
+  const inFirst = i < sr * 1.5 || (i >= sr * 3.0 && i < sr * 4.5);
+  audio[i] = inFirst ? 0.2 * Math.sin(2 * Math.PI * 220 * (i / sr)) : 0;
+}
+const silences = detectSilencesRms(audio, sr, -30, 500);
+ok('auto-segment: RMS detector finds the 1.5s silent gap', silences.some((iv) => iv.startMs > 1200 && iv.endMs < 3300), JSON.stringify(silences));
+const phraseLang = segmentWordsIntoPhrases([mk('අපි', 0, 0.4), mk('captions', 0.45, 0.8)], [], {});
+ok('auto-segment: mixed Sinhala+Latin captions flagged mixed', phraseLang[0]?.lang === 'mixed');
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

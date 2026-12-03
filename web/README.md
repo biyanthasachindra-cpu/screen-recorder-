@@ -46,6 +46,7 @@ npm run test:e2e     # Playwright — needs `npx playwright install --with-deps 
 - **Saved looks** — one-click preset library: stores caption font/timing/size + export resolution, backdrop, padding, corners, shadow, SFX and music per named look, applied instantly (Capptivo-style presets).
 
 ### 💬 AI Captions — Sinhala-first
+- **Phrase-aware automatic captions** — captions break on sentence ends (incl. Sinhala danda), natural word pauses (≥700 ms), acoustic silences (≥1.5 s, RMS-detected in-browser) and a 12 s cap; tiny phrases auto-merge and spans never overlap. Ported from Capptivo's MIT auto-caption engine (`lib/captions/autoSegment.ts`).
 - **Word-by-word captions** with millisecond timings, powered locally in your browser by **Whisper** (WebGPU → WASM fallback, quantized):
   - `SinhaSpeech/whisper-small-sinhala-run12-best` *(default)*
   - `Lingalingeswaran/whisper-small-sinhala`

@@ -309,3 +309,14 @@ at <https://github.com/getopenscreen/openscreen/issues>.
 
 - **akuruAI/Pandukabhaya `fm_abhaya.json`** (MIT, © Paarandika / akuruAI) — the Unicode→legacy FM-Abhaya SRT export reverses this mapping table at runtime; the table ships in `web/src/lib/captions/fm-abhaya-mapping.json`. FM Abhaya itself (© Pushpananda Ekanayaka) is proprietary and is NOT bundled — output requires the reader to have the font installed.
 - **Open-SL sinhala-unicode-converter** (MIT) — referenced for Singlish/transliteration semantics; not bundled.
+
+## Capptivo (phrase-aware auto caption segmentation)
+
+- **Source**: https://github.com/SECHAK-AG/capptivo
+- **License**: MIT — Copyright (c) 2026 idboussadel
+- **Used in**: `web/src/lib/captions/autoSegment.ts` (browser port of the phrase-segmentation
+  algorithm: sentence-end/pause/silence splitting, hallucination drop inside long silences,
+  short-caption merging, neighbour-capped padding)
+- **Changes**: ported to TypeScript modules for the web app; ffmpeg `silencedetect` replaced by an
+  in-browser RMS energy detector over the decoded 16 kHz mono track; `CaptionWord` model kept
+  (seconds at the boundary); sentence-end regex extended with Sinhala danda (।॥)
