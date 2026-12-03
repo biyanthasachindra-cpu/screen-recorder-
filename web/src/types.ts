@@ -14,7 +14,7 @@ export interface CaptionSegment {
   id: string;
   words: CaptionWord[];
   styleId: string;
-  layer: 'primary' | 'secondary';
+  layer: string; // 'primary' | 'secondary' | 'layer3' | 'layer4' | 'layer5' (see lib/captions/layers.ts)
   lang: 'si' | 'en' | 'mixed';
 }
 

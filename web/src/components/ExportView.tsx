@@ -14,7 +14,7 @@ import {
   Type,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
-import { exportVideo, exportSrt, exportFmAbhayaSrt, type ExportProgress } from '../lib/export/exporter';
+import { exportVideo, exportSrt, exportFmAbhayaSrt, exportVtt, exportTxt, type ExportProgress } from '../lib/export/exporter';
 import type { ExportSettings } from '../types';
 import { MUSIC_TRACKS, renderMusicTrack } from '../lib/audio/music';
 import { getSharedAudioContext } from '../lib/audio/sfx';
@@ -343,6 +343,12 @@ export default function ExportView() {
                 </button>
                 <button className="btn btn-ghost" onClick={() => exportFmAbhayaSrt(project, 'primary')} title="Legacy FM-Abhaya encoded .srt — for CapCut/Premiere setups with the FM Abhaya font installed">
                   <FileDown size={16} /> FM-Abhaya
+                </button>
+                <button className="btn btn-ghost" onClick={() => exportVtt(project, 'primary')} title="WebVTT subtitles">
+                  <FileDown size={16} /> VTT
+                </button>
+                <button className="btn btn-ghost" onClick={() => exportTxt(project)} title="Plain-text transcript">
+                  <FileDown size={16} /> TXT
                 </button>
               </div>
             </div>

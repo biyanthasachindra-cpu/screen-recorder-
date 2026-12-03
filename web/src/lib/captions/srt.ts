@@ -96,3 +96,27 @@ export function segmentText(seg: CaptionSegment): string {
 export function flattenWords(segments: CaptionSegment[]): CaptionWord[] {
   return segments.flatMap((s) => s.words);
 }
+
+export function buildVttFromSegments(segments: CaptionSegment[]): string {
+  const cues = segments
+    .map((seg) => ({
+      start: seg.words[0]?.start ?? 0,
+      end: seg.words[seg.words.length - 1]?.end ?? 0,
+      text: seg.words.map((w) => w.text.trim()).filter(Boolean).join(' '),
+    }))
+    .filter((c) => c.text.length > 0)
+    .sort((a, b) => a.start - b.start);
+
+  const stamp = (t: number) => formatSrtTimestamp(t).replace(',', '.');
+  return (
+    'WEBVTT\n\n' +
+    cues.map((c) => `${stamp(c.start)} --> ${stamp(c.end)}\n${c.text}\n`).join('\n')
+  );
+}
+
+export function buildTxtFromSegments(segments: CaptionSegment[]): string {
+  return segments
+    .map((seg) => seg.words.map((w) => w.text.trim()).filter(Boolean).join(' '))
+    .filter(Boolean)
+    .join('\n');
+}

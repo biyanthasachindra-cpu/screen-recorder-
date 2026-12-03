@@ -185,9 +185,21 @@ export async function transcribeAudio(
   return { segments, raw: { model: usedModel, language } };
 }
 
+export const NLLB_LANGS = {
+  English: 'eng_Latn',
+  Sinhala: 'sin_Sinh',
+  Hindi: 'hin_Deva',
+  Tamil: 'tam_Taml',
+  Malayalam: 'mal_Mlym',
+  Malay: 'zlm_Latn',
+  Chinese: 'cmn_Hans',
+  Japanese: 'jpn_Jpan',
+} as const;
+export type NllbLangName = keyof typeof NLLB_LANGS;
+
 export async function translateSegments(
   texts: string[],
-  direction: 'si2en' | 'en2si',
+  direction: 'si2en' | 'en2si' | { src: string; tgt: string },
   onProgress?: (p: TranscribeProgress) => void,
 ): Promise<string[]> {
   const { pipeline, env } = await import('@huggingface/transformers');
@@ -202,8 +214,8 @@ export async function translateSegments(
     ...(readHfToken() ? { token: readHfToken() } : {}),
   });
 
-  const src_lang = direction === 'si2en' ? 'sin_Sinh' : 'eng_Latn';
-  const tgt_lang = direction === 'si2en' ? 'eng_Latn' : 'sin_Sinh';
+  const src_lang = typeof direction === 'object' ? direction.src : direction === 'si2en' ? 'sin_Sinh' : 'eng_Latn';
+  const tgt_lang = typeof direction === 'object' ? direction.tgt : direction === 'si2en' ? 'eng_Latn' : 'sin_Sinh';
 
   const out: string[] = [];
   for (const text of texts) {

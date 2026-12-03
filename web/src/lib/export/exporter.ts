@@ -5,7 +5,8 @@
 // transitions and SFX mixing.
 
 import type { ExportSettings, Project } from '../../types';
-import { buildSrtFromSegments } from '../captions/srt';
+import { buildSrtFromSegments, buildVttFromSegments, buildTxtFromSegments } from '../captions/srt';
+import { CAPTION_LAYER_IDS as LAYER_STACK } from '../captions/layers';
 import { convertSrtToFmAbhaya } from '../captions/fmAbhaya';
 import { sampleZooms } from '../fx/autoZoom';
 import { clipAtTime, clipDuration, sourceTimeForTimeline } from '../timeline/project';
@@ -66,6 +67,23 @@ export function exportFmAbhayaSrt(project: Project, layer: 'primary' | 'secondar
     `${project.name.replace(/\s+/g, '-').toLowerCase() || 'captions'}.fm-abhaya.srt`,
     convertSrtToFmAbhaya(buildSrtFromSegments(segs)),
     'application/x-subrip',
+  );
+}
+
+export function exportVtt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary') {
+  const segs = project.captions.filter((s) => (layer === 'both' ? true : s.layer === layer));
+  downloadTextFile(
+    `${project.name.replace(/\s+/g, '-').toLowerCase() || 'captions'}.vtt`,
+    buildVttFromSegments(segs),
+    'text/vtt',
+  );
+}
+
+export function exportTxt(project: Project) {
+  downloadTextFile(
+    `${project.name.replace(/\s+/g, '-').toLowerCase() || 'transcript'}.txt`,
+    buildTxtFromSegments(project.captions.filter((s) => s.layer === 'primary')),
+    'text/plain',
   );
 }
 
@@ -467,7 +485,7 @@ async function drawFrame(
   }
 
   // Composition: shrink the screen-recording frame into the scene with padding,
-  // rounded corners and a drop shadow (Capify/Screen-Studio look).
+  // rounded corners and a drop shadow (studio-grade look).
   const padFrac = Math.min(0.18, Math.max(0, settings.videoPadding ?? 0));
   const radiusFrac = Math.min(0.09, Math.max(0, settings.cornerRadius ?? 0));
   const shadowStrength = Math.min(1, Math.max(0, settings.shadow ?? 0));
@@ -622,6 +640,19 @@ async function drawFrame(
       );
       if (secondary) {
         drawCaptionSegment(ctx, secondary, t, { width, height, fontScale: 1.0, fontFamily, layer: 'secondary', timing: captionTiming });
+      }
+      // Stack any extra translation layers above (layer3..layer5)
+      for (const layerId of LAYER_STACK) {
+        if (layerId === 'primary' || layerId === 'secondary') continue;
+        const extra = project.captions.find(
+          (s) =>
+            s.layer === layerId &&
+            t >= s.words[0]?.start - 0.1 &&
+            t <= (s.words[s.words.length - 1]?.end ?? 0) + 0.15,
+        );
+        if (extra) {
+          drawCaptionSegment(ctx, extra, t, { width, height, fontScale: 1.0, fontFamily, layer: layerId, timing: captionTiming });
+        }
       }
     }
     if (primary && !settings.textBehindPerson) {

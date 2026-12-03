@@ -1,4 +1,4 @@
-// 67 caption styles — Capify-inspired registry (53 Capify-matching + 14 Bunny's Caption Plugin originals, authorized by the author).
+// 67 caption styles — registry built for this studio (53 feature-set styles + 14 Bunny's Caption Plugin originals, authorized by the author).
 // Each style ships with (a) CSS-class tokens used by the live HTML preview
 // (see styles.css `cap-*`) and (b) canvas paint parameters used by the export renderer.
 

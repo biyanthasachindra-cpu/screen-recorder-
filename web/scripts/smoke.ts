@@ -175,5 +175,18 @@ const neutral = clickZooms.filter((z) => z.scale === 1).length;
 ok('click zooms: 3 bursts produce 12 keyframes', clickZooms.length === 12 && neutral === 6 && peaks.length === 6, `total=${clickZooms.length}`);
 ok('click zooms: empty track is safe', generateClickZooms([], 10).length === 0);
 
+// 10) Caption layer stack + VTT/TXT export
+import { captionLayerScale, captionLayerIndex, nextFreeLayer, sortLayers, CAPTION_LAYER_IDS } from '../src/lib/captions/layers';
+import { buildVttFromSegments, buildTxtFromSegments } from '../src/lib/captions/srt';
+ok('layer scale decreases up the stack', captionLayerScale('primary') === 1 && captionLayerScale('secondary') < 1 && captionLayerScale('layer5') < captionLayerScale('layer3'));
+ok('layer index order primary<secondary<layer5', captionLayerIndex('primary') === 0 && captionLayerIndex('secondary') === 1 && captionLayerIndex('layer5') === 4);
+ok('nextFreeLayer skips used ids', nextFreeLayer(['primary', 'secondary']) === 'layer3');
+ok('nextFreeLayer ceiling is 5', nextFreeLayer([...CAPTION_LAYER_IDS]) === null);
+ok('sortLayers bottom-to-top', [...CAPTION_LAYER_IDS].reverse().sort(sortLayers).join(',') === CAPTION_LAYER_IDS.join(','));
+const vtt = buildVttFromSegments(segs);
+ok('VTT export has WEBVTT header and dot-millisecond stamps', vtt.startsWith('WEBVTT') && vtt.includes(' --> ') && !vtt.includes(',000'));
+const txt = buildTxtFromSegments(segs);
+ok('TXT export joins words per line', txt.length > 0 && !txt.includes('-->'));
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

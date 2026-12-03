@@ -1,4 +1,4 @@
-# FrameCast Studio Web — Capify-class browser studio for Sinhala creators
+# FrameCast Studio Web — browser studio for Sinhala creators
 
 An **all-in-one professional browser-based screen recorder, video editor, and AI caption generator** — no install, nothing leaves your machine. Built for Sinhala content creators, with first-class support for **Sinhala, English and mixed Sinhala–English** media.
 
@@ -50,7 +50,7 @@ npm run test:e2e     # Playwright — needs `npx playwright install --with-deps 
   - `SinhaSpeech/whisper-small-sinhala-run12-best` *(default)*
   - `Lingalingeswaran/whisper-small-sinhala`
   - automatic fallback to `Xenova/whisper-small` / `whisper-base` when a hub repo lacks ONNX exports
-- **67 caption styles** (53 Capify-matching styles across Essential / 3D & Depth / Neon & Glow / Metal & Chrome / Highlight / Typing & Motion / Sinhala Special / Bilingual, **plus 14 ported from Bunny’s Caption Plugin** — see NOTICE) — including **3D Gold, Neon, Glow, Chrome, Typing effects, Karaoke Fill, Letter Slam, Word Reveal, Hormozi Yellow, Money Gold, Gold Luxe 3D**.
+- **67 caption styles** (53 built for this studio's feature set across Essential / 3D & Depth / Neon & Glow / Metal & Chrome / Highlight / Typing & Motion / Sinhala Special / Bilingual, **plus 14 ported from Bunny’s Caption Plugin** — see NOTICE) — including **3D Gold, Neon, Glow, Chrome, Typing effects, Karaoke Fill, Letter Slam, Word Reveal, Hormozi Yellow, Money Gold, Gold Luxe 3D**.
 - **Singlish → Sinhala** transliteration (rule-based + 60-word dictionary) — type captions without a Sinhala keyboard.
 - **Script sync** — paste your clip script (Singlish or native Sinhala); words are aligned to speech with Needleman–Wunsch global alignment (Dice/Levenshtein scoring) and get exact timings. Singlish input is auto-converted before aligning.
 - **Smart Word Correction** — low-confidence words are flagged amber; **“Listen Again”** replays the exact moment for that word; correct it inline (Enter to save).
