@@ -36,6 +36,20 @@ Choose **FrameCast Studio → Voice Polish · local**, select an audio/video fil
 
 Voice Polish creates a new MP4; it does not silently replace media in an existing project.
 
+## FrameCast Studio Web (browser edition) — new
+
+A Capify-class, **browser-based** all-in-one screen recorder, video editor and AI caption generator lives in [`web/`](web/) — with native
+**Sinhala / English / mixed** caption support, 67 caption styles (53 Capify-matching + 14 ported from Bunny's Caption
+Plugin with the author's authorization), Whisper Sinhala ASR in-browser, Singlish→Sinhala transliteration, script↔audio
+sync, bilingual caption layers, text-behind-person, auto background blur, green-screen export, up to 4K MP4 export,
+Surprise Me one-click edits and an NSINA WER benchmark. See [`web/README.md`](web/README.md). Quick start:
+
+```bash
+cd web && npm install && npm run dev   # http://localhost:4173
+```
+
+The desktop app remains the primary native capture/export surface; the web edition is the zero-install companion.
+
 ## Recorder and editor capabilities
 
 | Area | Available in this source tree |
