@@ -38,12 +38,12 @@ export function parseSrt(text: string): { start: number; end: number; text: stri
   return cues;
 }
 
-export function buildSrtFromSegments(segments: CaptionSegment[]): string {
+export function buildSrtFromSegments(segments: CaptionSegment[], speakerLabels = false): string {
   const cues = segments
     .map((seg) => ({
       start: seg.words[0]?.start ?? 0,
       end: seg.words[seg.words.length - 1]?.end ?? 0,
-      text: seg.words.map((w) => w.text.trim()).filter(Boolean).join(' '),
+      text: (speakerLabels && seg.speaker ? `${seg.speaker}: ` : '') + seg.words.map((w) => w.text.trim()).filter(Boolean).join(' '),
     }))
     .filter((c) => c.text.length > 0)
     .sort((a, b) => a.start - b.start);
@@ -97,12 +97,12 @@ export function flattenWords(segments: CaptionSegment[]): CaptionWord[] {
   return segments.flatMap((s) => s.words);
 }
 
-export function buildVttFromSegments(segments: CaptionSegment[]): string {
+export function buildVttFromSegments(segments: CaptionSegment[], speakerLabels = false): string {
   const cues = segments
     .map((seg) => ({
       start: seg.words[0]?.start ?? 0,
       end: seg.words[seg.words.length - 1]?.end ?? 0,
-      text: seg.words.map((w) => w.text.trim()).filter(Boolean).join(' '),
+      text: (speakerLabels && seg.speaker ? `${seg.speaker}: ` : '') + seg.words.map((w) => w.text.trim()).filter(Boolean).join(' '),
     }))
     .filter((c) => c.text.length > 0)
     .sort((a, b) => a.start - b.start);
@@ -114,9 +114,9 @@ export function buildVttFromSegments(segments: CaptionSegment[]): string {
   );
 }
 
-export function buildTxtFromSegments(segments: CaptionSegment[]): string {
+export function buildTxtFromSegments(segments: CaptionSegment[], speakerLabels = false): string {
   return segments
-    .map((seg) => seg.words.map((w) => w.text.trim()).filter(Boolean).join(' '))
+    .map((seg) => (speakerLabels && seg.speaker ? `${seg.speaker}: ` : '') + seg.words.map((w) => w.text.trim()).filter(Boolean).join(' '))
     .filter(Boolean)
     .join('\n');
 }

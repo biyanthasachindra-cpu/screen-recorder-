@@ -728,6 +728,14 @@ export default function CaptionsView() {
                   <button className="seg-time" onClick={() => seekTo(seg.words[0]?.start ?? 0)} title="Jump to line" style={{ textDecoration: 'underline dotted' }}>
                     {formatClock(seg.words[0]?.start ?? 0)} → {formatClock(seg.words[seg.words.length - 1]?.end ?? 0)}
                   </button>
+                  {seg.speaker && (
+                    <span
+                      title="Offline diarisation — heuristic voice clustering"
+                      style={{ fontSize: 9, fontWeight: 800, letterSpacing: '0.5px', padding: '2px 6px', borderRadius: 999, border: '1px solid', borderColor: seg.speaker === 'Speaker 1' ? 'rgba(124,196,255,0.5)' : 'rgba(255,170,80,0.5)', color: seg.speaker === 'Speaker 1' ? '#7cc4ff' : '#ffaa50' }}
+                    >
+                      {seg.speaker === 'Speaker 1' ? 'S1' : 'S2'}
+                    </span>
+                  )}
                   <button className="icon-toggle" style={{ width: 24, height: 24 }} onClick={() => removeSegment(seg.id)} title="Delete line">
                     <Trash2 size={12} />
                   </button>

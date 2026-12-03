@@ -6,6 +6,7 @@ import type { CaptionSegment, CaptionWord } from '../../types';
 import { uid } from './srt';
 import { detectSilencesRms, segmentWordsIntoPhrases } from './autoSegment';
 import { cleanLoops } from './cleanLoops';
+import { assignSpeakers } from './diarize';
 import { loudnessDb, speechWindowsRms, speechPieces } from './speechPieces';
 
 export interface TranscribeProgress {
@@ -197,6 +198,7 @@ export async function transcribeAudio(
   }
 
   const segments = toSegments(chunks, audio, 'primary', 'classic-white');
+  assignSpeakers(segments, audio, 16000);
   return { segments, raw: { model: usedModel, language: pLang ?? language } };
 }
 

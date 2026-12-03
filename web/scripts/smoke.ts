@@ -8,6 +8,7 @@ import { FILTER_PRESETS, composeClipFilter, adjustCss, ADJUST_DEFAULTS } from '.
 import { setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor } from '../src/lib/timeline/project';
 import { applyChromaKey, parseHexColor } from '../src/lib/fx/chromaKey';
 import { speechIntervals, silenceRanges, mapTimeThroughCuts, removeSilences } from '../src/lib/timeline/silenceCut';
+import { estimateF0, segmentFeatures, clusterTwoSpeakers, assignSpeakers } from '../src/lib/captions/diarize';
 import { setChromaKey } from '../src/lib/timeline/project';
 import { pcm16ToFloat32, base64ToBytes, GEMINI_VOICES, TTS_SAMPLE_RATE } from '../src/lib/audio/tts';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
@@ -223,6 +224,36 @@ ok('silence removal shortens the timeline', cut.project.duration < 60 && Math.ab
 ok('caption words shift with the cuts', Math.abs(cut.project.captions[0].words[1].start - (10 - (10 - 5.1))) < 0.6);
 ok('zoom survives and is re-timed', cut.project.zooms.length === 1 && cut.project.zooms[0].time < 30);
 ok('total word order preserved', cut.project.captions[0].words.every((w, i, a) => i === 0 || a[i - 1].start <= w.start));
+
+// 5h) Diarisation — F0 estimation + 2-speaker clustering
+const diarSr = 16000;
+const tone = (freq: number, sec: number) => {
+  const n = Math.floor(diarSr * sec);
+  const buf = new Float32Array(n);
+  for (let i = 0; i < n; i++) buf[i] = 0.6 * Math.sin(2 * Math.PI * freq * (i / diarSr));
+  return buf;
+};
+const lowTone = tone(120, 0.6);
+const highToneRef = tone(240, 0.6);
+const f0Low = estimateF0(lowTone.slice(0, 1024), diarSr);
+const f0High = estimateF0(highToneRef.slice(0, 1024), diarSr);
+ok('F0 estimate is near 120 Hz', Math.abs(f0Low - 120) < 15);
+ok('F0 estimate is near 240 Hz', Math.abs(f0High - 240) < 15);
+const featA = segmentFeatures(lowTone, diarSr, 0, 0.6);
+const featB = segmentFeatures(highToneRef, diarSr, 0, 0.6);
+ok('features differ by pitch', Math.abs(featA.logF0 - featB.logF0) > 0.5);
+const clustered = clusterTwoSpeakers([featA, featB, featA, featB, featA, featB]);
+ok('two speakers are separated and labelled', clustered.separated && new Set(clustered.labels).size === 2 && clustered.labels[0] !== clustered.labels[1]);
+const sameVoice = clusterTwoSpeakers(Array(6).fill(featA));
+ok('single voice collapses to one speaker', sameVoice.labels.every((l) => l === 'Speaker 1'));
+const diarMono = (() => { const parts = [tone(120, 6), tone(240, 6), tone(120, 6), tone(240, 6)]; const out = new Float32Array(diarSr * 24); let off = 0; for (const p of parts) { out.set(p, off); off += p.length; } return out; })();
+const diarSegs = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => {
+  const start = i * 3;
+  return { id: 'seg' + i, styleId: 'classic-white', layer: 'primary', lang: 'en' as const, words: [{ id: 'w' + i, text: 'hello world', start, end: start + 2.5, confidence: 0.9 }] };
+});
+assignSpeakers(diarSegs, diarMono, diarSr);
+const sp = diarSegs.map((s) => s.speaker);
+ok('diarisation groups the alternating fixture', sp[0] === sp[1] && sp[2] === sp[3] && sp[0] !== sp[2] && sp[4] === sp[0] && sp[6] === sp[2]);
 ok('TTS sample rate is 24kHz', TTS_SAMPLE_RATE === 24000);
 
 // 6) Surprise Me

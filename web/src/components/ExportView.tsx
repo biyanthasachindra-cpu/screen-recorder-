@@ -55,6 +55,8 @@ export default function ExportView() {
   const cancelRef = useRef({ cancelled: false });
   const [musicPreview, setMusicPreview] = useState(false);
   const [musicRendering, setMusicRendering] = useState(false);
+  const [speakerLabels, setSpeakerLabels] = useState(true);
+  const hasSpeakers = project.captions.some((s) => s.speaker);
   const musicNodeRef = useRef<{ src: AudioBufferSourceNode; gain: GainNode } | null>(null);
 
   useEffect(() => () => {
@@ -348,20 +350,26 @@ export default function ExportView() {
                 <strong>Export ready — {result.resolution} · {formatBytes(result.size)} · {result.extension.toUpperCase()}</strong>
               </div>
               <video src={result.url} controls style={{ width: '100%', borderRadius: 8, background: '#000' }} />
+              {hasSpeakers && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 11 }} className="dim">
+                  <input type="checkbox" checked={speakerLabels} onChange={(e) => setSpeakerLabels(e.target.checked)} aria-label="Include speaker labels" />
+                  Prefix subtitles with “Speaker 1 / Speaker 2” (from offline diarisation)
+                </label>
+              )}
               <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
                 <a className="btn btn-gold" href={result.url} download={result.name} style={{ flex: 1, justifyContent: 'center' }}>
                   <FileVideo size={16} /> Download {result.extension.toUpperCase()}
                 </a>
-                <button className="btn" onClick={() => exportSrt(project, 'primary')} title="Unicode .srt subtitles">
+                <button className="btn" onClick={() => exportSrt(project, 'primary', speakerLabels)} title="Unicode .srt subtitles">
                   <FileDown size={16} /> SRT
                 </button>
-                <button className="btn btn-ghost" onClick={() => exportFmAbhayaSrt(project, 'primary')} title="Legacy FM-Abhaya encoded .srt — for CapCut/Premiere setups with the FM Abhaya font installed">
+                <button className="btn btn-ghost" onClick={() => exportFmAbhayaSrt(project, 'primary', speakerLabels)} title="Legacy FM-Abhaya encoded .srt — for CapCut/Premiere setups with the FM Abhaya font installed">
                   <FileDown size={16} /> FM-Abhaya
                 </button>
-                <button className="btn btn-ghost" onClick={() => exportVtt(project, 'primary')} title="WebVTT subtitles">
+                <button className="btn btn-ghost" onClick={() => exportVtt(project, 'primary', speakerLabels)} title="WebVTT subtitles">
                   <FileDown size={16} /> VTT
                 </button>
-                <button className="btn btn-ghost" onClick={() => exportTxt(project)} title="Plain-text transcript">
+                <button className="btn btn-ghost" onClick={() => exportTxt(project, speakerLabels)} title="Plain-text transcript">
                   <FileDown size={16} /> TXT
                 </button>
               </div>

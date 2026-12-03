@@ -65,37 +65,37 @@ export function downloadTextFile(filename: string, text: string, mime = 'text/pl
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-export function exportFmAbhayaSrt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary') {
+export function exportFmAbhayaSrt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary', speakerLabels = false) {
   const segs = project.captions.filter((s) => (layer === 'both' ? true : s.layer === layer));
   downloadTextFile(
     `${project.name.replace(/\s+/g, '-').toLowerCase() || 'captions'}.fm-abhaya.srt`,
-    convertSrtToFmAbhaya(buildSrtFromSegments(segs)),
+    convertSrtToFmAbhaya(buildSrtFromSegments(segs, speakerLabels)),
     'application/x-subrip',
   );
 }
 
-export function exportVtt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary') {
+export function exportVtt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary', speakerLabels = false) {
   const segs = project.captions.filter((s) => (layer === 'both' ? true : s.layer === layer));
   downloadTextFile(
     `${project.name.replace(/\s+/g, '-').toLowerCase() || 'captions'}.vtt`,
-    buildVttFromSegments(segs),
+    buildVttFromSegments(segs, speakerLabels),
     'text/vtt',
   );
 }
 
-export function exportTxt(project: Project) {
+export function exportTxt(project: Project, speakerLabels = false) {
   downloadTextFile(
     `${project.name.replace(/\s+/g, '-').toLowerCase() || 'transcript'}.txt`,
-    buildTxtFromSegments(project.captions.filter((s) => s.layer === 'primary')),
+    buildTxtFromSegments(project.captions.filter((s) => s.layer === 'primary'), speakerLabels),
     'text/plain',
   );
 }
 
-export function exportSrt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary') {
+export function exportSrt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary', speakerLabels = false) {
   const segs = project.captions.filter((s) => (layer === 'both' ? true : s.layer === layer));
   downloadTextFile(
     `${project.name.replace(/\s+/g, '-').toLowerCase() || 'captions'}.srt`,
-    buildSrtFromSegments(segs),
+    buildSrtFromSegments(segs, speakerLabels),
     'application/x-subrip',
   );
 }

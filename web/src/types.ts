@@ -16,6 +16,7 @@ export interface CaptionSegment {
   styleId: string;
   layer: string; // 'primary' | 'secondary' | 'layer3' | 'layer4' | 'layer5' (see lib/captions/layers.ts)
   lang: 'si' | 'en' | 'mixed';
+  speaker?: string; // set by offline diarisation ('Speaker 1' | 'Speaker 2')
 }
 
 export interface ZoomKeyframe {
