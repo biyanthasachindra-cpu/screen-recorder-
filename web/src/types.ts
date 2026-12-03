@@ -154,6 +154,35 @@ export interface ProjectAssets {
   frames: FrameCapture[];
 }
 
+export type ShapeId =
+  | 'arrow-right'
+  | 'arrow-up-right'
+  | 'circle'
+  | 'ring'
+  | 'star'
+  | 'heart'
+  | 'check'
+  | 'cross'
+  | 'lightning'
+  | 'bubble'
+  | 'burst'
+  | 'line';
+
+export interface TimedOverlay {
+  id: string;
+  kind: 'gif' | 'shape';
+  url?: string; // gif: remote source (Giphy) — decoded + cached at use time
+  shape?: ShapeId; // shape: which vector shape to draw
+  color?: string; // shape: hex fill/stroke
+  start: number; // timeline seconds
+  end: number; // timeline seconds
+  x: number; // 0..1 frame position (centre)
+  y: number; // 0..1 frame position (centre)
+  scale: number; // 0.2..3 — fraction of the frame's smaller side (gif base = 35%)
+  rotation: number; // degrees
+  flipH?: boolean;
+}
+
 export interface Project {
   name: string;
   sourceUrl: string | null;
@@ -170,6 +199,7 @@ export interface Project {
   markers?: number[]; // timeline positions (seconds) laid by the user
   voiceover?: VoiceoverCue | null; // AI voiceover cue (PCM kept in a runtime cache)
   audioClip?: ImportedAudioClip | null; // imported audio (PCM kept in a runtime cache)
+  overlays: TimedOverlay[]; // stickers / GIFs / shapes on their own timed layer
 }
 
 export type StudioStep = 'record' | 'edit' | 'captions' | 'export' | 'models';

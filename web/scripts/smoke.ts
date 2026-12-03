@@ -10,6 +10,8 @@ import { applyChromaKey, parseHexColor } from '../src/lib/fx/chromaKey';
 import { speechIntervals, silenceRanges, mapTimeThroughCuts, removeSilences } from '../src/lib/timeline/silenceCut';
 import { estimateF0, segmentFeatures, clusterTwoSpeakers, assignSpeakers } from '../src/lib/captions/diarize';
 import { buildCurveLut, applyColorGrade, hasColorGrade, defaultCurves, defaultHsl, identityCurve } from '../src/lib/fx/colorGrade';
+import { decodeGifRaw, frameIndexAt } from '../src/lib/overlays/gif';
+import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
 import { setChromaKey } from '../src/lib/timeline/project';
 import { pcm16ToFloat32, base64ToBytes, GEMINI_VOICES, TTS_SAMPLE_RATE } from '../src/lib/audio/tts';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
@@ -278,6 +280,27 @@ ok('luminance master brightens a grey pixel', hslLum > 120);
 const untouched = (() => { const img = mkImg(33, 66, 99); applyColorGrade(img, clipBase); return [img.data[0], img.data[1], img.data[2]]; })();
 ok('grade with no settings leaves pixels untouched', untouched[0] === 33 && untouched[1] === 66 && untouched[2] === 99);
 ok('hasColorGrade detects HSL-only and Curves-only grades', hasColorGrade({ ...clipBase, hsl: { ...defaultHsl(), blue: { hue: 10, saturation: 0, luminance: 0 } } }) && hasColorGrade({ ...clipBase, curves: { ...defaultCurves(), g: [{ x: 0, y: 0 }, { x: 1, y: 0.8 }] } }) && !hasColorGrade(clipBase));
+
+// 5j) Overlays — GIF decode + model ops
+// 2-frame 8×8 GIF (frame0 red, frame1 blue), 250 ms/frame
+const gifB64 = 'R0lGODlhCAAIAIEAAMgeHgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAGQAAACwAAAAACAAIAAAIDwABCBxIsKDBgwgTKkwYEAAh+QQBGQABACwAAAAACAAIAIEeHsgAAAAAAAAAAAAIDwABCBxIsKDBgwgTKkwYEAA7';
+const gifBuf = Buffer.from(gifB64, 'base64');
+const gif = decodeGifRaw(gifBuf.buffer.slice(gifBuf.byteOffset, gifBuf.byteOffset + gifBuf.byteLength));
+ok('gif decodes with correct dimensions and frame count', !!gif && gif.width === 8 && gif.height === 8 && gif.frames.length === 2);
+ok('gif frame delays are 250 ms and loop', !!gif && gif.delays[0] === 250 && gif.delays[1] === 250 && gif.totalDuration === 500);
+ok('frameIndexAt loops through frames', !!gif && frameIndexAt(gif.delays, 0) === 0 && frameIndexAt(gif.delays, 260) === 1 && frameIndexAt(gif.delays, 510) === 0 && frameIndexAt(gif.delays, 750) === 1);
+const gifR = gif!.frames[0][0], gifB = gif!.frames[1][2];
+ok('gif frames composite distinct colours (red first)', gifR > 150 && gif!.frames[1][2] > 100);
+const ovProject = emptyProject('overlay-test');
+const withOv = addOverlay(ovProject, { kind: 'shape', shape: 'star', color: '#f5c518', start: 1, end: 4, x: 0.5, y: 0.4, scale: 0.6, rotation: 15 });
+const ovId = withOv.overlays[0].id;
+ok('addOverlay clamps and appends', withOv.overlays.length === 1 && withOv.overlays[0].end === 4 && withOv.overlays[0].rotation === 15);
+const moved = updateOverlay(withOv, ovId, { x: 2, y: -1, scale: 99, end: 2 });
+ok('updateOverlay clamps placement', moved.overlays[0].x === 1 && moved.overlays[0].y === 0 && moved.overlays[0].scale === 3 && moved.overlays[0].end >= moved.overlays[0].start + 0.1);
+const shortened = updateOverlay(withOv, ovId, { end: 0.5 });
+ok('overlay end never drops below start + 0.1', shortened.overlays[0].end >= shortened.overlays[0].start + 0.1);
+const removed = removeOverlay(withOv, ovId);
+ok('removeOverlay drops the overlay', removed.overlays.length === 0);
 ok('TTS sample rate is 24kHz', TTS_SAMPLE_RATE === 24000);
 
 // 6) Surprise Me

@@ -13,6 +13,8 @@ import { clipAtTime, clipDuration, sourceTimeForClip, hasSpeedRamp } from '../ti
 import { composeClipFilter } from '../fx/color';
 import { applyChromaKey } from '../fx/chromaKey';
 import { applyColorGrade, hasColorGrade } from '../fx/colorGrade';
+import { drawOverlays } from '../overlays/render';
+import { prefetchOverlayGifs } from '../overlays/gif';
 import { getCachedVoiceover } from '../audio/tts';
 import { getCachedAudioClip } from '../audio/import';
 import { getPersonMask, upscaleMask } from '../recorder/segmenter';
@@ -211,6 +213,12 @@ export async function exportVideo(
     : [];
 
   onProgress?.({ phase: 'preparing', progress: 0, elapsedSec: 0 });
+  // Pre-decode GIF overlays so frame selection during render is cache-only
+  try {
+    await prefetchOverlayGifs(project.overlays ?? []);
+  } catch {
+    console.warn('[export] GIF overlay prefetch failed — overlays will be skipped if decoding fails');
+  }
   recorder.start(250);
   const startedAt = performance.now();
 
@@ -844,6 +852,11 @@ async function drawFrame(
         'Green-screen export could not isolate the person in this browser — neither the remote model nor the bundled offline engine produced a mask. Try Chrome/Edge, or disable green screen.',
       );
     }
+  }
+
+  // ── Overlays (stickers / GIFs / shapes) — above video+person, below captions
+  if (project.overlays?.length) {
+    await drawOverlays(ctx, project.overlays, t, width, height);
   }
 
   // ── Transition flash overlay ───────────────────────────────────────────────

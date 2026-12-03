@@ -39,15 +39,20 @@ import {
   VolumeX,
   Droplets,
   Spline,
+  Puzzle,
+  Search,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
-import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves } from '../lib/timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay } from '../lib/timeline/project';
 import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
 import { CHROMA_PRESETS, CHROMA_DEFAULTS } from '../lib/fx/chromaKey';
 import { HSL_CHANNELS, identityCurve, hasColorGrade, applyColorGrade, isHslNeutral } from '../lib/fx/colorGrade';
 import type { ClipHsl } from '../types';
 import CurveEditor from './CurveEditor';
+import { SHAPES, shapeThumbnail, SHAPE_DEFAULT_COLOR } from '../lib/overlays/shapes';
+import { readGiphyKey, writeGiphyKey, searchGiphyStickers, GiphyError, type GiphySticker } from '../lib/overlays/giphy';
+import { drawOverlays } from '../lib/overlays/render';
 import { removeSilences } from '../lib/timeline/silenceCut';
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
@@ -575,6 +580,17 @@ export default function EditorView() {
   const gradeNeeded = useMemo(() => hasColorGrade(activeClip), [activeClip]);
   const gradeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hslChannel, setHslChannel] = useState<keyof ClipHsl>('master');
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+  const [elementTab, setElementTab] = useState<'stickers' | 'shapes'>('stickers');
+  const [stickerQuery, setStickerQuery] = useState('party');
+  const [stickerResults, setStickerResults] = useState<GiphySticker[]>([]);
+  const [stickerBusy, setStickerBusy] = useState(false);
+  const [stickerError, setStickerError] = useState<string | null>(null);
+  const [giphyKeyInput, setGiphyKeyInput] = useState(() => readGiphyKey());
+  const [giphyKeySaved, setGiphyKeySaved] = useState(() => Boolean(readGiphyKey()));
+  const overlayDragRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
+  const shapeThumbs = useMemo(() => Object.fromEntries(SHAPES.map((s) => [s.id, shapeThumbnail(s.id, SHAPE_DEFAULT_COLOR, 40)])) as Record<string, string | null>, []);
 
   const wrapperClipPath = activeTransition?.kind === 'wipe' ? `inset(0 ${(1 - transitionProgress) * 100}% 0 0)` : undefined;
 
@@ -624,6 +640,123 @@ export default function EditorView() {
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gradeNeeded, playing, activeClip?.id, clipFilterStr]);
+
+  // ── Overlays (stickers/GIFs/shapes): preview canvas + drag handling ───────
+  const hasOverlays = project.overlays.length > 0;
+  useEffect(() => {
+    if (!hasOverlays) return;
+    let raf = 0;
+    let busy = false;
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      if (busy) return;
+      const canvas = overlayCanvasRef.current;
+      const stage = stageRef.current;
+      if (!canvas || !stage) return;
+      const w = stage.clientWidth;
+      const h = stage.clientHeight;
+      if (!w || !h) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const pw = Math.round(w * dpr);
+      const ph = Math.round(h * dpr);
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      busy = true;
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, w, h);
+      void drawOverlays(ctx, project.overlays, tRef.current, w, h, { selectedId: selectedOverlayId, highlight: true }).finally(() => {
+        ctx.restore();
+        busy = false;
+      });
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasOverlays, project.overlays, selectedOverlayId]);
+
+  const stageFraction = (e: React.PointerEvent) => {
+    const rect = stageRef.current!.getBoundingClientRect();
+    return {
+      fx: (e.clientX - rect.left) / rect.width,
+      fy: (e.clientY - rect.top) / rect.height,
+      w: rect.width,
+      h: rect.height,
+    };
+  };
+
+  const hitOverlay = (fx: number, fy: number, w: number, h: number) => {
+    const base = Math.min(w, h);
+    for (let i = project.overlays.length - 1; i >= 0; i--) {
+      const o = project.overlays[i];
+      const size = Math.max(12, o.scale * 0.3 * base);
+      const halfW = (o.kind === 'gif' ? size : size) / 2 + 8;
+      const halfH = (o.kind === 'gif' ? size * 0.85 : size) / 2 + 8;
+      if (Math.abs(fx * w - o.x * w) <= halfW && Math.abs(fy * h - o.y * h) <= halfH) return o;
+    }
+    return null;
+  };
+
+  const onOverlayPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const { fx, fy, w, h } = stageFraction(e);
+    const hit = hitOverlay(fx, fy, w, h);
+    if (hit) {
+      setSelectedOverlayId(hit.id);
+      overlayDragRef.current = { id: hit.id, dx: hit.x - fx, dy: hit.y - fy };
+      (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
+      e.stopPropagation();
+    }
+  };
+
+  const onOverlayPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = overlayDragRef.current;
+    if (!drag) return;
+    const { fx, fy } = stageFraction(e);
+    const nx = Math.min(1, Math.max(0, fx + drag.dx));
+    const ny = Math.min(1, Math.max(0, fy + drag.dy));
+    mutateProject((p) => updateOverlay(p, drag.id, { x: nx, y: ny }), false);
+  };
+
+  const onOverlayPointerUp = () => {
+    overlayDragRef.current = null;
+  };
+
+  const addStickerOverlay = (sticker: GiphySticker) => {
+    mutateProject((p) =>
+      addOverlay(p, { kind: 'gif', url: sticker.url, start: tRef.current, end: tRef.current + 3, x: 0.5, y: 0.3, scale: 0.6, rotation: 0 }),
+    );
+    toast('success', 'Sticker added at the playhead');
+  };
+
+  const addShapeOverlay = (shape: (typeof SHAPES)[number]['id']) => {
+    mutateProject((p) =>
+      addOverlay(p, { kind: 'shape', shape, color: SHAPE_DEFAULT_COLOR, start: tRef.current, end: tRef.current + 3, x: 0.5, y: 0.35, scale: 0.55, rotation: 0 }),
+    );
+    toast('success', 'Shape added at the playhead');
+  };
+
+  const runStickerSearch = async () => {
+    const q = stickerQuery.trim();
+    if (!q) return;
+    setStickerBusy(true);
+    setStickerError(null);
+    try {
+      setStickerResults(await searchGiphyStickers(q, 24));
+    } catch (err) {
+      setStickerResults([]);
+      if (err instanceof GiphyError) {
+        setStickerError(err.message);
+      } else {
+        setStickerError('Search failed — please try again.');
+      }
+    } finally {
+      setStickerBusy(false);
+    }
+  };
 
   // ── Timeline pointer interactions ─────────────────────────────────────────
   const onClipPointerDown = (e: React.PointerEvent, clipId: string, mode: 'move' | 'trim-left' | 'trim-right') => {
@@ -783,6 +916,17 @@ export default function EditorView() {
           )}
           {!region && gradeNeeded && <canvas ref={gradeCanvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
         </div>
+        {hasOverlays && (
+          <canvas
+            ref={overlayCanvasRef}
+            onPointerDown={onOverlayPointerDown}
+            onPointerMove={onOverlayPointerMove}
+            onPointerUp={onOverlayPointerUp}
+            onPointerCancel={onOverlayPointerUp}
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', zIndex: 3, touchAction: 'none', cursor: selectedOverlayId ? 'move' : 'default' }}
+            aria-label="Timed overlays — drag to reposition"
+          />
+        )}
         {overlayStyle && <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', ...overlayStyle }} />}
         <div style={{ position: 'absolute', top: 12, left: 12, display: 'flex', gap: 6 }}>
           <span className="rec-badge" style={{ position: 'static', borderColor: 'var(--border-strong)', color: 'var(--text)' }}>
@@ -1226,6 +1370,163 @@ export default function EditorView() {
           <button className="btn btn-sm btn-ghost btn-block" style={{ marginTop: 8 }} disabled={!selectedClip || !selectedClip.curves} onClick={() => selectedClipId && mutateProject((p) => clearClipCurves(p, selectedClipId))}>
             Clear curves
           </button>
+        </div>
+
+        {/* Elements — stickers / GIFs (Giphy, your key) + offline shapes */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Puzzle size={12} /> Elements <span style={{ color: 'var(--text-faint)' }}>· stickers, GIFs, shapes</span></div>
+          <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
+            {([['stickers', 'Stickers & GIFs'], ['shapes', 'Shapes']] as const).map(([tab, label]) => (
+              <button
+                key={tab}
+                className="btn btn-sm"
+                style={{
+                  flex: 1, padding: '4px 0', fontSize: 10.5, fontWeight: 700,
+                  background: elementTab === tab ? 'var(--gold)' : 'transparent',
+                  color: elementTab === tab ? '#0d0d0d' : 'var(--text-dim)',
+                  border: '1px solid var(--border-strong)', borderRadius: 6,
+                }}
+                onClick={() => setElementTab(tab)}
+                aria-pressed={elementTab === tab}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {elementTab === 'stickers' && (
+            <div>
+              {!giphyKeySaved ? (
+                <div style={{ border: '1px solid var(--border-strong)', borderRadius: 10, padding: 10, background: 'var(--panel-2)' }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 4 }}>Giphy API key (yours)</div>
+                  <p className="faint" style={{ fontSize: 9.5, lineHeight: 1.45, marginBottom: 6 }}>
+                    Stickers and GIFs come from Giphy. Create a free key at developers.giphy.com, paste it here — it stays in this browser (localStorage), never on our servers.
+                  </p>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      type="password"
+                      value={giphyKeyInput}
+                      onChange={(e) => setGiphyKeyInput(e.target.value)}
+                      placeholder="Paste Giphy key…"
+                      aria-label="Giphy API key"
+                      style={{ flex: 1, minWidth: 0, fontSize: 11, padding: '6px 8px', borderRadius: 6, border: '1px solid var(--border-strong)', background: 'var(--panel)', color: 'var(--text)' }}
+                    />
+                    <button className="btn btn-sm btn-gold" onClick={() => { writeGiphyKey(giphyKeyInput); setGiphyKeySaved(Boolean(giphyKeyInput.trim())); toast('success', giphyKeyInput.trim() ? 'Giphy key saved' : 'Giphy key cleared'); }}>
+                      Save
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+                    <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
+                      <Search size={12} style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', opacity: 0.6 }} />
+                      <input
+                        value={stickerQuery}
+                        onChange={(e) => setStickerQuery(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') void runStickerSearch(); }}
+                        placeholder="Search stickers… (party, arrow, wow)"
+                        aria-label="Search Giphy stickers"
+                        style={{ width: '100%', fontSize: 11, padding: '7px 8px 7px 26px', borderRadius: 6, border: '1px solid var(--border-strong)', background: 'var(--panel)', color: 'var(--text)', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                    <button className="btn btn-sm btn-gold" disabled={stickerBusy} onClick={() => void runStickerSearch()}>
+                      {stickerBusy ? <Loader2 size={13} className="spin" /> : 'Search'}
+                    </button>
+                  </div>
+                  {stickerError && <p style={{ fontSize: 10, color: '#ff8a8a', margin: '4px 0 6px' }}>{stickerError}</p>}
+                  {stickerResults.length > 0 && (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4, maxHeight: 132, overflowY: 'auto' }}>
+                      {stickerResults.map((s) => (
+                        <button
+                          key={s.id}
+                          onClick={() => addStickerOverlay(s)}
+                          title={s.title}
+                          style={{ background: '#1c1c1c', border: '1px solid var(--border-strong)', borderRadius: 8, padding: 3, cursor: 'pointer', aspectRatio: '1' }}
+                        >
+                          <img src={s.previewUrl} alt={s.title} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6, alignItems: 'center' }}>
+                    <span className="faint" style={{ fontSize: 8.5 }}>Via Giphy · tap to add at playhead (3s)</span>
+                    <button className="btn btn-sm btn-ghost" style={{ fontSize: 9, padding: '2px 6px' }} onClick={() => { writeGiphyKey(''); setGiphyKeyInput(''); setGiphyKeySaved(false); setStickerResults([]); }}>
+                      Clear key
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {elementTab === 'shapes' && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 4 }}>
+              {SHAPES.map((shape) => (
+                <button
+                  key={shape.id}
+                  onClick={() => addShapeOverlay(shape.id)}
+                  title={shape.label}
+                  style={{ background: '#1c1c1c', border: '1px solid var(--border-strong)', borderRadius: 8, padding: 4, cursor: 'pointer', aspectRatio: '1', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                >
+                  {shapeThumbs[shape.id]
+                    ? <img src={shapeThumbs[shape.id]!} alt={shape.label} width={40} height={40} />
+                    : <span style={{ fontSize: 14 }}>★</span>}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Selected overlay controls */}
+          {(() => {
+            const ov = selectedOverlayId ? project.overlays.find((o) => o.id === selectedOverlayId) ?? null : null;
+            if (!ov) return null;
+            return (
+              <div style={{ marginTop: 8, border: '1px solid var(--gold-border)', borderRadius: 10, padding: 8, background: 'var(--panel-2)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <span style={{ fontSize: 10.5, fontWeight: 700 }}>{ov.kind === 'gif' ? 'Sticker / GIF' : 'Shape'}</span>
+                  <button className="icon-toggle" style={{ width: 22, height: 22 }} onClick={() => { mutateProject((p) => removeOverlay(p, ov.id)); setSelectedOverlayId(null); }} title="Remove overlay" aria-label="Remove overlay">
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr auto 1fr', gap: '4px 8px', alignItems: 'center' }}>
+                  <span className="dim" style={{ fontSize: 9.5 }}>Start</span>
+                  <input type="number" step={0.1} min={0} value={ov.start.toFixed(1)} aria-label="Overlay start (s)"
+                    onChange={(e) => mutateProject((p) => updateOverlay(p, ov.id, { start: Number(e.target.value) }))}
+                    style={{ fontSize: 10.5, width: 56, padding: '2px 4px', borderRadius: 4, border: '1px solid var(--border-strong)', background: 'var(--panel)', color: 'var(--text)' }} />
+                  <span className="dim" style={{ fontSize: 9.5 }}>End</span>
+                  <input type="number" step={0.1} min={0} value={ov.end.toFixed(1)} aria-label="Overlay end (s)"
+                    onChange={(e) => mutateProject((p) => updateOverlay(p, ov.id, { end: Number(e.target.value) }))}
+                    style={{ fontSize: 10.5, width: 56, padding: '2px 4px', borderRadius: 4, border: '1px solid var(--border-strong)', background: 'var(--panel)', color: 'var(--text)' }} />
+                </div>
+                {([
+                  { key: 'x' as const, label: 'X', min: 0, max: 1, step: 0.01 },
+                  { key: 'y' as const, label: 'Y', min: 0, max: 1, step: 0.01 },
+                  { key: 'scale' as const, label: 'Scale', min: 0.2, max: 3, step: 0.05 },
+                  { key: 'rotation' as const, label: 'Rotate°', min: -180, max: 180, step: 1 },
+                ]).map(({ key, label, min, max, step }) => (
+                  <div key={key} style={{ display: 'grid', gridTemplateColumns: '44px 1fr 34px', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                    <span className="dim" style={{ fontSize: 9.5 }}>{label}</span>
+                    <input type="range" min={min} max={max} step={step} value={ov[key]} aria-label={`Overlay ${label}`}
+                      onChange={(e) => mutateProject((p) => updateOverlay(p, ov.id, { [key]: Number(e.target.value) }), false)} />
+                    <span style={{ fontSize: 9.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{key === 'rotation' ? Math.round(ov[key]) : Number(ov[key]).toFixed(2)}</span>
+                  </div>
+                ))}
+                {ov.kind === 'shape' && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                    <span className="dim" style={{ fontSize: 9.5 }}>Colour</span>
+                    <input type="color" value={ov.color ?? SHAPE_DEFAULT_COLOR} aria-label="Shape colour"
+                      onChange={(e) => mutateProject((p) => updateOverlay(p, ov.id, { color: e.target.value }), false)}
+                      style={{ width: 28, height: 22, padding: 0, border: 'none', background: 'none', cursor: 'pointer' }} />
+                  </div>
+                )}
+                <p className="faint" style={{ fontSize: 8.5, marginTop: 6 }}>Drag the overlay in the preview to reposition. First click an element above to add it at the playhead.</p>
+              </div>
+            );
+          })()}
+          {project.overlays.length === 0 && (
+            <p className="faint" style={{ fontSize: 9, marginTop: 6, lineHeight: 1.4 }}>Overlays appear above the video and below captions, and render in export exactly as previewed.</p>
+          )}
         </div>
 
         {/* Imported audio — music / recordings mixed into preview + export */}

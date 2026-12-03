@@ -1,7 +1,7 @@
 // Timeline project model operations: splitting, ripple delete, trimming,
 // clip insertion. All operations are pure functions over the project.
 
-import type { ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, Project, SpeedCurveId, VideoClip, ZoomKeyframe } from '../../types';
+import type { ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, Project, SpeedCurveId, TimedOverlay, VideoClip, ZoomKeyframe } from '../../types';
 import { defaultCurves, defaultHsl } from '../fx/colorGrade';
 import { uid } from '../captions/srt';
 
@@ -18,6 +18,7 @@ export function emptyProject(name = 'Untitled Project'): Project {
     sfx: [],
     captions: [],
     assets: { frames: [] },
+    overlays: [],
   };
 }
 
@@ -510,3 +511,44 @@ function clamp(v: number, min: number, max: number) {
 }
 
 
+
+// ── Overlays (stickers / GIFs / shapes) ─────────────────────────────────────
+
+export function addOverlay(project: Project, overlay: Omit<TimedOverlay, 'id'> & { id?: string }): Project {
+  const item: TimedOverlay = {
+    ...overlay,
+    id: overlay.id ?? uid('ov'),
+    start: Math.max(0, overlay.start),
+    end: Math.max(overlay.start + 0.1, overlay.end),
+    x: Math.min(1, Math.max(0, overlay.x)),
+    y: Math.min(1, Math.max(0, overlay.y)),
+    scale: Math.min(3, Math.max(0.2, overlay.scale)),
+    rotation: ((overlay.rotation % 360) + 360) % 360,
+  };
+  return { ...project, overlays: [...project.overlays, item] };
+}
+
+export function removeOverlay(project: Project, overlayId: string): Project {
+  return { ...project, overlays: project.overlays.filter((o) => o.id !== overlayId) };
+}
+
+export function updateOverlay(project: Project, overlayId: string, patch: Partial<TimedOverlay>): Project {
+  return {
+    ...project,
+    overlays: project.overlays.map((o) => {
+      if (o.id !== overlayId) return o;
+      const next: TimedOverlay = {
+        ...o,
+        ...patch,
+        id: o.id,
+        kind: o.kind,
+        start: Math.max(0, patch.start ?? o.start),
+        end: Math.max((patch.start ?? o.start) + 0.1, patch.end ?? o.end),
+        x: Math.min(1, Math.max(0, patch.x ?? o.x)),
+        y: Math.min(1, Math.max(0, patch.y ?? o.y)),
+        scale: Math.min(3, Math.max(0.2, patch.scale ?? o.scale)),
+      };
+      return next;
+    }),
+  };
+}
