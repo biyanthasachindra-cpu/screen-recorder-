@@ -1,4 +1,4 @@
-// Procedural background-music generator — three Capify-class backing tracks,
+// Procedural background-music generator — three backing tracks in the style listeners expect,
 // rendered offline into an AudioBuffer so they mix identically in preview and export.
 // No audio assets needed; everything is synthesized deterministically (seeded patterns).
 

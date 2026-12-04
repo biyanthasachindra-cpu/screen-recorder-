@@ -2,6 +2,7 @@
 // Used by the export pipeline; mirrors the CSS look of the live preview.
 
 import { CAPTION_STYLE_MAP, type CaptionStyle } from '../captions/styles';
+import { captionLayerIndex, captionLayerScale } from '../captions/layers';
 import type { CaptionSegment, CaptionWord } from '../../types';
 
 export interface CaptionDrawOptions {
@@ -9,7 +10,7 @@ export interface CaptionDrawOptions {
   height: number;
   fontScale: number;
   fontFamily: string;
-  layer: 'primary' | 'secondary';
+  layer: string;
   timing?: 'word' | 'line';
 }
 
@@ -37,6 +38,17 @@ function activeColor(style: CaptionStyle, wordT: number): string {
   return style.fill;
 }
 
+/** Size (px) of a layer's font for a given base height — exported for tests. */
+export function layerFontSize(baseSize: number, layer: string): number {
+  if (layer === 'secondary') return Math.round(baseSize * 0.62);
+  return Math.max(10, Math.round(baseSize * captionLayerScale(layer)));
+}
+
+/** How many layer-steps above the bottom anchor a layer renders — exported for tests. */
+export function layerStackOffset(layer: string): number {
+  return captionLayerIndex(layer);
+}
+
 export function drawCaptionSegment(
   ctx: CanvasRenderingContext2D,
   seg: CaptionSegment,
@@ -46,8 +58,7 @@ export function drawCaptionSegment(
   const style = CAPTION_STYLE_MAP[seg.styleId] ?? CAPTION_STYLE_MAP['classic-white'];
   const { width, height, fontScale, fontFamily, layer } = opts;
   const baseSize = Math.round(height * 0.056 * fontScale);
-  const secondarySize = Math.round(baseSize * 0.62);
-  const fontSize = layer === 'secondary' ? secondarySize : baseSize;
+  const fontSize = layerFontSize(baseSize, layer);
 
   const segStart = seg.words[0]?.start ?? 0;
   const fontName =
@@ -75,8 +86,10 @@ export function drawCaptionSegment(
   const lineHeight = fontSize * 1.18;
   const blockHeight = lines.length * lineHeight;
   // Primary caption near bottom; secondary above it.
-  const anchorY =
-    layer === 'primary' ? height - height * 0.085 - blockHeight / 2 : height - height * 0.085 - blockHeight / 2 - height * 0.115;
+  const stack = captionLayerIndex(layer);
+  const baseOffset = height * 0.085;
+  const perLayer = height * 0.078; // primary sits lowest; each extra layer nudges up
+  const anchorY = height - baseOffset - blockHeight / 2 - Math.min(stack, 4) * perLayer;
 
   let charBudget = typedChars;
 
@@ -171,6 +184,11 @@ export function drawCaptionSegment(
         const local = Math.min(1, Math.max(0, (t - wordStart + 0.08) / 0.3));
         dy = (1 - local) * fontSize * 0.55;
         alpha = local;
+      } else if (style.animation === 'flicker') {
+        // Neon flicker — deterministic pseudo-random dips so export is reproducible
+        const h = Math.sin(Math.floor(t * 14) * 12.9898 + wordStart * 78.233 + wText.length * 37.719) * 43758.5453;
+        const r = h - Math.floor(h);
+        alpha = r > 0.22 ? 1 : 0.3;
       }
 
       if (style.animation === 'word-pop' || style.animation === 'pop' || style.animation === 'bounce' || style.animation === 'slam') {

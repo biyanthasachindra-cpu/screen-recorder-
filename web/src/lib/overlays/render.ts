@@ -1,0 +1,137 @@
+// Shared overlay renderer — used by the exporter per frame and by the live
+// preview canvas, so stickers/GIFs/shapes look identical in both.
+
+import type { PipClip, TimedOverlay } from '../../types';
+import { drawShape, SHAPE_DEFAULT_COLOR } from './shapes';
+import { loadGif, frameIndexAt } from './gif';
+import { sampleKeyframes } from '../timeline/keyframes';
+
+/** Draw a PiP frame sampled through its keyframes. Shared by export and preview.
+ *  Caller is responsible for seeking `source` to the pip-local time. */
+export function drawPipSampled(
+  ctx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  pip: Pick<PipClip, 'id' | 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'keyframes'>,
+  t: number,
+  frameW: number,
+  frameH: number,
+  opts: { selectedId?: string | null; highlight?: boolean } = {},
+): void {
+  const w = Math.max(16, pip.scale * frameW);
+  const aspect = srcW > 0 && srcH > 0 ? srcW / srcH : 16 / 9;
+  const h = w / aspect;
+  const x = sampleKeyframes(pip.keyframes, 'x', t, pip.x) * frameW;
+  const y = sampleKeyframes(pip.keyframes, 'y', t, pip.y) * frameH;
+  const rot = sampleKeyframes(pip.keyframes, 'rotation', t, pip.rotation ?? 0);
+  const opacity = Math.min(1, Math.max(0, sampleKeyframes(pip.keyframes, 'opacity', t, pip.opacity ?? 1)));
+  const r = Math.min(w, h) * 0.08;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate((rot * Math.PI) / 180);
+  ctx.globalAlpha = opacity;
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = Math.round(frameH * 0.04);
+  ctx.shadowOffsetY = Math.round(frameH * 0.012);
+  ctx.fillStyle = '#000';
+  roundRectPath(ctx, -w / 2, -h / 2, w, h, r);
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.save();
+  roundRectPath(ctx, -w / 2, -h / 2, w, h, r);
+  ctx.clip();
+  ctx.drawImage(source, -w / 2, -h / 2, w, h);
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  ctx.lineWidth = Math.max(1.5, Math.round(frameH * 0.0022));
+  roundRectPath(ctx, -w / 2, -h / 2, w, h, r);
+  ctx.stroke();
+  if (opts.highlight && opts.selectedId === pip.id) {
+    const base = Math.min(frameW, frameH);
+    ctx.strokeStyle = 'rgba(245,197,24,0.9)';
+    ctx.lineWidth = Math.max(2, base * 0.004);
+    ctx.setLineDash([base * 0.02, base * 0.014]);
+    ctx.strokeRect(-w / 2 - base * 0.02, -h / 2 - base * 0.02, w + base * 0.04, h + base * 0.04);
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+function roundRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+export const OVERLAY_BASE_FRAC = 0.3; // base diameter = 30% of the smaller frame side (× scale)
+
+export async function drawOverlays(
+  ctx: CanvasRenderingContext2D,
+  overlays: TimedOverlay[],
+  t: number,
+  frameW: number,
+  frameH: number,
+  opts: { selectedId?: string | null; highlight?: boolean } = {},
+): Promise<void> {
+  const base = Math.min(frameW, frameH);
+  for (const overlay of overlays) {
+    if (t < overlay.start || t > overlay.end) continue;
+    // Keyframe-sampled pose (falls back to static placement)
+    const ex = sampleKeyframes(overlay.keyframes, 'x', t, overlay.x);
+    const ey = sampleKeyframes(overlay.keyframes, 'y', t, overlay.y);
+    const escale = sampleKeyframes(overlay.keyframes, 'scale', t, overlay.scale);
+    const prot = sampleKeyframes(overlay.keyframes, 'rotation', t, overlay.rotation ?? 0);
+    const opacity = Math.min(1, Math.max(0, sampleKeyframes(overlay.keyframes, 'opacity', t, overlay.opacity ?? 1)));
+    const cx = ex * frameW;
+    const cy = ey * frameH;
+    const size = Math.max(8, escale * OVERLAY_BASE_FRAC * base);
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate((prot * Math.PI) / 180);
+    if (overlay.flipH) ctx.scale(-1, 1);
+    ctx.globalAlpha = opacity;
+
+    if (overlay.kind === 'shape') {
+      drawShape(ctx, overlay.shape ?? 'star', size, overlay.color ?? SHAPE_DEFAULT_COLOR);
+    } else if (overlay.kind === 'gif' && overlay.url) {
+      const gif = await loadGif(overlay.url);
+      if (gif) {
+        const idx = frameIndexAt(gif.delays, (t - overlay.start) * 1000);
+        const frame = gif.frameCanvases[idx];
+        const w = size;
+        const h = (w * gif.height) / gif.width;
+        ctx.drawImage(frame, -w / 2, -h / 2, w, h);
+      }
+      // Decode failure → overlay skipped; export keeps running (see gif.ts)
+    }
+
+    // Selection indicator (preview only)
+    if (opts.highlight && opts.selectedId === overlay.id) {
+      const isGif = overlay.kind === 'gif';
+      const w = isGif ? size : size;
+      const h = isGif ? size * 0.85 : size;
+      ctx.strokeStyle = 'rgba(245,197,24,0.9)';
+      ctx.lineWidth = Math.max(2, base * 0.004);
+      ctx.setLineDash([base * 0.02, base * 0.014]);
+      ctx.strokeRect(-w / 2 - base * 0.02, -h / 2 - base * 0.02, w + base * 0.04, h + base * 0.04);
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+}

@@ -14,9 +14,11 @@ import {
   Type,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
-import { exportVideo, exportSrt, exportFmAbhayaSrt, type ExportProgress } from '../lib/export/exporter';
+import { ASPECTS } from '../lib/frame/aspect';
+import { exportVideo, exportSrt, exportFmAbhayaSrt, exportVtt, exportTxt, type ExportProgress } from '../lib/export/exporter';
 import type { ExportSettings } from '../types';
 import { MUSIC_TRACKS, renderMusicTrack } from '../lib/audio/music';
+import { GEMINI_VOICES } from '../lib/audio/tts';
 import { getSharedAudioContext } from '../lib/audio/sfx';
 
 const RESOLUTIONS: { id: ExportSettings['resolution']; label: string; detail: string }[] = [
@@ -40,6 +42,7 @@ const COMPOSITION_BACKGROUNDS: { id: ExportSettings['background']; label: string
   { id: 'studio', label: 'Studio', css: 'radial-gradient(circle at 50% 40%, #2b2b33, #0b0b10)' },
   { id: 'light', label: 'Paper', css: 'linear-gradient(180deg,#f5f3ee,#d9d5cb)' },
   { id: 'black', label: 'Black', css: '#050507' },
+  { id: 'custom', label: 'Custom', css: '#1e293b' },
 ];
 
 export default function ExportView() {
@@ -53,6 +56,8 @@ export default function ExportView() {
   const cancelRef = useRef({ cancelled: false });
   const [musicPreview, setMusicPreview] = useState(false);
   const [musicRendering, setMusicRendering] = useState(false);
+  const [speakerLabels, setSpeakerLabels] = useState(true);
+  const hasSpeakers = project.captions.some((s) => s.speaker);
   const musicNodeRef = useRef<{ src: AudioBufferSourceNode; gain: GainNode } | null>(null);
 
   useEffect(() => () => {
@@ -151,6 +156,21 @@ export default function ExportView() {
           removal, text-behind-person and FM-Abhaya-compatible typography — straight from your browser.
         </p>
 
+        <div className="h2" style={{ margin: '16px 0 8px' }}>Aspect ratio</div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+          {ASPECTS.map((a) => (
+            <button
+              key={a.id}
+              className={`res-card ${exportSettings.aspect === a.id ? 'active' : ''}`}
+              style={{ flex: '1 1 92px', minWidth: 92 }}
+              onClick={() => setExportSettings({ aspect: a.id })}
+              title={a.note}
+            >
+              <strong>{a.label}</strong>
+              <small>{a.note}</small>
+            </button>
+          ))}
+        </div>
         <div className="h2" style={{ margin: '16px 0 8px' }}>Resolution</div>
         <div className="res-grid">
           {RESOLUTIONS.map((r) => (
@@ -165,6 +185,20 @@ export default function ExportView() {
             4K export renders on a 3840×2160 canvas — heavy on low-power machines; expect longer render times.
           </p>
         )}
+
+        <div style={{ marginTop: 12 }}>
+          <div className="h2" style={{ marginBottom: 8 }}>Motion blur</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 44px', gap: 10, alignItems: 'center', maxWidth: 320 }}>
+            <input
+              type="range" min={0} max={1} step={0.05}
+              value={exportSettings.motionBlur ?? 0}
+              aria-label="Motion blur"
+              onChange={(e) => setExportSettings({ motionBlur: Number(e.target.value) })}
+            />
+            <span className="dim" style={{ fontSize: 10.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Math.round((exportSettings.motionBlur ?? 0) * 100)}%</span>
+          </div>
+          <p className="faint" style={{ fontSize: 10, marginTop: 4 }}>Shutter-style smear on fast motion. 0 is off; 40–60% reads like a natural camera.</p>
+        </div>
 
         <div style={{ display: 'flex', gap: 12, marginTop: 16, flexWrap: 'wrap' }}>
           <div style={{ flex: 1, minWidth: 150 }}>
@@ -278,7 +312,7 @@ export default function ExportView() {
               <button
                 key={bg.id}
                 className={`comp-swatch ${exportSettings.background === bg.id ? 'active' : ''}`}
-                style={{ background: bg.css }}
+                style={{ background: bg.id === 'custom' ? exportSettings.backgroundColor : bg.css }}
                 onClick={() => setExportSettings({ background: bg.id })}
                 title={bg.label}
                 aria-label={`Backdrop ${bg.label}`}
@@ -286,6 +320,18 @@ export default function ExportView() {
                 <span>{bg.label}</span>
               </button>
             ))}
+            {exportSettings.background === 'custom' && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, alignSelf: 'center', fontSize: 11 }} className="dim">
+                <input
+                  type="color"
+                  value={exportSettings.backgroundColor}
+                  onChange={(e) => setExportSettings({ backgroundColor: e.target.value })}
+                  aria-label="Backdrop colour"
+                  style={{ width: 40, height: 28, padding: 0, border: '1px solid var(--border-strong)', borderRadius: 6, background: 'transparent', cursor: 'pointer' }}
+                />
+                <span style={{ fontVariantNumeric: 'tabular-nums' }}>{exportSettings.backgroundColor}</span>
+              </label>
+            )}
           </div>
           {([
             { key: 'videoPadding', label: 'Padding', max: 0.18, fmt: (v: number) => `${Math.round(v * 100)}%` },
@@ -334,15 +380,27 @@ export default function ExportView() {
                 <strong>Export ready — {result.resolution} · {formatBytes(result.size)} · {result.extension.toUpperCase()}</strong>
               </div>
               <video src={result.url} controls style={{ width: '100%', borderRadius: 8, background: '#000' }} />
+              {hasSpeakers && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 11 }} className="dim">
+                  <input type="checkbox" checked={speakerLabels} onChange={(e) => setSpeakerLabels(e.target.checked)} aria-label="Include speaker labels" />
+                  Prefix subtitles with “Speaker 1 / Speaker 2” (from offline diarisation)
+                </label>
+              )}
               <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
                 <a className="btn btn-gold" href={result.url} download={result.name} style={{ flex: 1, justifyContent: 'center' }}>
                   <FileVideo size={16} /> Download {result.extension.toUpperCase()}
                 </a>
-                <button className="btn" onClick={() => exportSrt(project, 'primary')} title="Unicode .srt subtitles">
+                <button className="btn" onClick={() => exportSrt(project, 'primary', speakerLabels)} title="Unicode .srt subtitles">
                   <FileDown size={16} /> SRT
                 </button>
-                <button className="btn btn-ghost" onClick={() => exportFmAbhayaSrt(project, 'primary')} title="Legacy FM-Abhaya encoded .srt — for CapCut/Premiere setups with the FM Abhaya font installed">
+                <button className="btn btn-ghost" onClick={() => exportFmAbhayaSrt(project, 'primary', speakerLabels)} title="Legacy FM-Abhaya encoded .srt — for CapCut/Premiere setups with the FM Abhaya font installed">
                   <FileDown size={16} /> FM-Abhaya
+                </button>
+                <button className="btn btn-ghost" onClick={() => exportVtt(project, 'primary', speakerLabels)} title="WebVTT subtitles">
+                  <FileDown size={16} /> VTT
+                </button>
+                <button className="btn btn-ghost" onClick={() => exportTxt(project, speakerLabels)} title="Plain-text transcript">
+                  <FileDown size={16} /> TXT
                 </button>
               </div>
             </div>
@@ -360,12 +418,17 @@ export default function ExportView() {
           <div><span>Zoom keyframes</span><span>{project.zooms.length}</span></div>
           <div><span>Transitions</span><span>{project.transitions.length}</span></div>
           <div><span>Sound effects</span><span>{project.sfx.length}</span></div>
+          <div><span>AI voiceover</span><span>{project.voiceover ? `${GEMINI_VOICES.find((v) => v.id === project.voiceover?.voice)?.id ?? project.voiceover.voice} @ ${project.voiceover.at.toFixed(1)}s · ${project.voiceover.duration.toFixed(1)}s (mixed in)` : 'none'}</span></div>
+          <div><span>Imported audio</span><span>{project.audioClip ? `${project.audioClip.name} @ ${project.audioClip.at.toFixed(1)}s · ${Math.round(project.audioClip.gain * 100)}% gain (mixed in)` : 'none'}</span></div>
           <div><span>Frames captured</span><span>{project.assets.frames.length}</span></div>
+          <div><span>AI effects</span><span style={{ textAlign: 'right' }}>{[exportSettings.greenScreen && 'green screen', exportSettings.textBehindPerson && 'text-behind-person', exportSettings.blurBackground && 'blur bg', exportSettings.burnCaptions && 'burned captions'].filter(Boolean).join(' · ') || 'none'}</span></div>
+          <div><span>Person segmentation</span><span style={{ textAlign: 'right' }}>bundled offline (MediaPipe)</span></div>
         </div>
 
         <div className="panel" style={{ marginTop: 14, padding: 12, background: 'var(--panel-2)' }}>
           <div className="h2" style={{ fontSize: 10, marginBottom: 8 }}><Info size={11} style={{ verticalAlign: -1 }} /> Good to know</div>
           <ul style={{ fontSize: 11, color: 'var(--text-dim)', lineHeight: 1.6, paddingLeft: 16 }}>
+            <li>AI person effects (blur / text-behind-person / green screen) run on the bundled offline MediaPipe selfie segmentation model — nothing leaves your machine. Tune the ASR model and Gemini key on <button className="linkish" onClick={() => setStep('models')} style={{ background: 'none', border: 'none', color: 'var(--gold)', cursor: 'pointer', font: 'inherit', padding: 0, textDecoration: 'underline' }}>AI Models</button>.</li>
             <li>MP4 (H.264) is selected automatically in Chrome &amp; Safari; Firefox/others fall back to WebM VP9.</li>
             <li>Abhaya Libre is the open, metric-compatible twin of FM Abhaya used for Sinhala caption rendering. If you have FM Abhaya installed, it will be used via your system font.</li>
             <li>SRT export writes standard SubRip — import into Premiere, DaVinci, CapCut or YouTube.</li>

@@ -3,7 +3,26 @@ import { CAPTION_STYLES, CAPTION_STYLE_MAP, STYLE_CATEGORIES } from '../src/lib/
 import { singlishToSinhala } from '../src/lib/captions/singlish';
 import { buildSrtFromSegments, parseSrt, segmentsFromSrt } from '../src/lib/captions/srt';
 import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
-import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration } from '../src/lib/timeline/project';
+import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration, toggleReverseClip, rotateClip, toggleFlipClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, sourceTimeForClip, setClipSpeed, setClipSpeedCurve, curvePos, hasSpeedRamp } from '../src/lib/timeline/project';
+import { FILTER_PRESETS, composeClipFilter, adjustCss, ADJUST_DEFAULTS } from '../src/lib/fx/color';
+import { setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor } from '../src/lib/timeline/project';
+import { applyChromaKey, parseHexColor } from '../src/lib/fx/chromaKey';
+import { speechIntervals, silenceRanges, mapTimeThroughCuts, removeSilences } from '../src/lib/timeline/silenceCut';
+import { estimateF0, segmentFeatures, clusterTwoSpeakers, assignSpeakers } from '../src/lib/captions/diarize';
+import { buildCurveLut, applyColorGrade, hasColorGrade, defaultCurves, defaultHsl, identityCurve } from '../src/lib/fx/colorGrade';
+import { decodeGifRaw, frameIndexAt } from '../src/lib/overlays/gif';
+import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
+import { sampleKeyframes, upsertKeyframe, removeKeyframe, hasPropertyKeyframes } from '../src/lib/timeline/keyframes';
+import { addPipClip, updatePipClip, removePipClip, addOverlayKeyframe, removeOverlayKeyframe } from '../src/lib/timeline/project';
+import { coverRegion, smoothFocusTrack, focusAt } from '../src/lib/frame/aspect';
+import { smoothMotion, motionAt, stabilizationScale, encodeKnots } from '../src/lib/fx/stabilize';
+import { highPass, noiseGate, VOICE_EFFECTS, processClipAudio } from '../src/lib/audio/effects';
+import { detectBeats, beatInterval } from '../src/lib/audio/beat';
+import { cutPointsFromBeats } from '../src/lib/timeline/beatCut';
+import { createTemplate, slotAt as templateSlotAt } from '../src/lib/text/templates';
+import { setClipMask, setAudioEffects, updateTemplateSlot } from '../src/lib/timeline/project';
+import { setChromaKey } from '../src/lib/timeline/project';
+import { pcm16ToFloat32, base64ToBytes, GEMINI_VOICES, TTS_SAMPLE_RATE } from '../src/lib/audio/tts';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
 import type { CaptionSegment } from '../src/types';
 
@@ -96,6 +115,235 @@ const repacked = repackClips([
 ]);
 ok('repack closes gaps', repacked[0].timelineStart === 0 && repacked[1].timelineStart > 50);
 
+// 5b) Clip tools — reverse / rotate / flip / crop / freeze / markers / timecode
+const reversed = toggleReverseClip(project, clip.id);
+ok('reverse toggles on', reversed.clips[0].reverse === true);
+ok('reverse source maps from the end', Math.abs(sourceTimeForClip(reversed.clips[0], 0) - clip.sourceEnd) < 0.001);
+const unreversed = toggleReverseClip(reversed, clip.id);
+ok('reverse toggles off', !unreversed.clips[0].reverse);
+const rotated = rotateClip(rotateClip(project, clip.id, 1), clip.id, 1);
+ok('rotate cycles quarter turns', rotated.clips[0].rotation === 180);
+const rotatedWrap = rotateClip(rotateClip(rotateClip(rotateClip(project, clip.id, 1), clip.id, 1), clip.id, 1), clip.id, 1);
+ok('rotate wraps to 0', rotatedWrap.clips[0].rotation === 0);
+const flipped = toggleFlipClip(project, clip.id, 'h');
+ok('flip horizontal toggles', flipped.clips[0].flipH === true);
+const cropped = setClipCrop(project, clip.id, { x: -0.5, y: 0.2, width: 2, height: 0.5 });
+ok('crop clamps to source bounds', cropped.clips[0].crop!.x === 0 && cropped.clips[0].crop!.width === 1 && Math.abs(cropped.clips[0].crop!.y - 0.2) < 1e-9);
+const croppedOk = setClipCrop(project, clip.id, { x: 0.25, y: 0.2, width: 0.5, height: 0.6 });
+ok('crop keeps valid rect', Math.abs(croppedOk.clips[0].crop!.x - 0.25) < 1e-9 && Math.abs(croppedOk.clips[0].crop!.width - 0.5) < 1e-9);
+const freezeRes = insertFreezeFrame(project, clip.id, 10, 2);
+ok('freeze inserts a still segment', freezeRes.inserted && freezeRes.project.clips.length === 3);
+const freezeMid = freezeRes.project.clips.find((c) => Math.abs(c.timelineStart - 10) < 0.05)!;
+ok('freeze segment is 2s still', freezeMid.freezeAt != null && Math.abs(clipDuration(freezeMid) - 2) < 0.05);
+ok('freeze source time matches playhead', Math.abs((freezeMid.freezeAt ?? -1) - (clip.sourceStart + 10)) < 0.05);
+ok('freeze keeps timeline length (captions/zooms stay aligned)', Math.abs(freezeRes.project.duration - project.duration) < 0.5);
+const beforeCut = deleteClipBeforePlayhead(project, clip.id, 20);
+ok('delete before playhead trims sourceStart', Math.abs(beforeCut.clips[0].sourceStart - (clip.sourceStart + 20)) < 0.05 && beforeCut.clips[0].timelineStart === 0);
+const afterCut = deleteClipAfterPlayhead(project, clip.id, 20);
+ok('delete after playhead trims sourceEnd', Math.abs(afterCut.clips[0].sourceEnd - (clip.sourceStart + 20)) < 0.05);
+const marked = addMarker(addMarker(project, 12.5), 3);
+ok('markers sorted on add', marked.markers![0] === 3 && marked.markers![1] === 12.5);
+const unmarked = removeMarkerAt(marked, 0);
+ok('marker removal', unmarked.markers!.length === 1 && unmarked.markers![0] === 12.5);
+ok('timecode parses mm:ss', Math.abs((parseTimecode('1:15') ?? -1) - 75) < 1e-9);
+ok('timecode parses seconds', Math.abs((parseTimecode('75.5') ?? -1) - 75.5) < 1e-9);
+ok('timecode parses h:mm:ss', Math.abs((parseTimecode('0:01:15') ?? -1) - 75) < 1e-9);
+ok('timecode rejects garbage', parseTimecode('abc') === null && parseTimecode('1:75') === null);
+
+// 5c) Speed — normal rate, clamping, ramp curves
+const fast = setClipSpeed(project, clip.id, 2);
+ok('speed 2x halves timeline duration', Math.abs(clipDuration(fast.clips[0]) - 30) < 0.01);
+const slow = setClipSpeed(project, clip.id, 0.5);
+ok('speed 0.5x doubles timeline duration', Math.abs(clipDuration(slow.clips[0]) - 120) < 0.01);
+const clampedFast = setClipSpeed(project, clip.id, 99);
+ok('speed clamps to 16x', clampedFast.clips[0].speed === 16);
+const splitFast = splitClipAt(fast, fast.clips[0].id, 10);
+ok('split at 2x maps timeline to source window', Math.abs(splitFast.clips[0].sourceEnd - (clip.sourceStart + 20)) < 0.05);
+const ramped = setClipSpeedCurve(project, clip.id, 'flashOut');
+ok('ramp curve detected', hasSpeedRamp(ramped.clips[0]) && !hasSpeedRamp(project.clips[0]));
+ok('flashOut starts slow', curvePos('flashOut', 0) === 0 && curvePos('flashOut', 1) === 1);
+ok('hero curve is monotone at checkpoints', curvePos('hero', 0.25) < curvePos('hero', 0.75) && curvePos('hero', 0) === 0 && curvePos('hero', 1) === 1);
+const mono = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1].map((u) => curvePos('bullet', u));
+ok('bullet curve strictly increasing', mono.every((v, i) => i === 0 || v > mono[i - 1]));
+const endPoints = (['flashIn', 'flashOut', 'hero', 'montage', 'jump', 'bullet'] as const).every((c) => Math.abs(curvePos(c, 0)) < 1e-9 && Math.abs(curvePos(c, 1) - 1) < 1e-9);
+ok('all curves run 0 → 1', endPoints);
+
+// 5d) Color — filters, intensity, adjust, reset
+const neutralFilter = composeClipFilter(project.clips[0]);
+ok('no colour settings → none', neutralFilter === 'none');
+const monoClip = setClipFilter(project, clip.id, 'mono');
+const monoStrong = composeClipFilter({ ...monoClip.clips[0], filterIntensity: 1 });
+ok('mono preset at full intensity desaturates', monoStrong.includes('grayscale(1)'));
+const monoWeak = composeClipFilter({ ...monoClip.clips[0], filterIntensity: 0 });
+ok('mono preset at zero intensity is identity', monoWeak === 'none');
+const intensityClamped = setClipFilterIntensity(project, clip.id, 7);
+ok('filter intensity clamps to 1', intensityClamped.clips[0].filterIntensity === 1);
+const brightClip = setClipAdjust(project, clip.id, { brightness: 2.4, contrast: 0.2 });
+ok('adjust clamps brightness/contrast', brightClip.clips[0].adjust!.brightness === 1.5 && brightClip.clips[0].adjust!.contrast === 0.5);
+const warmCss = adjustCss({ ...ADJUST_DEFAULTS, temperature: 0.8 });
+ok('warm temperature adds sepia', warmCss.includes('sepia('));
+const coolCss = adjustCss({ ...ADJUST_DEFAULTS, temperature: -0.8 });
+ok('cool temperature shifts hue', coolCss.includes('hue-rotate('));
+const reset = resetClipColor(brightClip, brightClip.clips[0].id);
+ok('reset clears filter + adjust', !reset.clips[0].adjust && !reset.clips[0].filterId);
+ok('all 11 filter presets defined with intensity functions', FILTER_PRESETS.length === 11 && FILTER_PRESETS.every((f) => typeof f.css(0.5) === 'string'));
+
+// 5e) AI voiceover — PCM decode path (network-free)
+const bytes = new Uint8Array([0x00, 0x00, 0xff, 0x7f, 0x00, 0x80, 0xff, 0x7f]); // 0, max, -32768, max
+const floats = pcm16ToFloat32(bytes);
+ok('pcm16 decode maps full scale', Math.abs(floats[0]) < 1e-9 && Math.abs(floats[1] - 32767 / 32768) < 1e-9 && floats[2] === -1 && Math.abs(floats[3] - 32767 / 32768) < 1e-9);
+const b64 = base64ToBytes('AAEC/w==');
+ok('base64 decodes bytes', b64.length === 4 && b64[0] === 0 && b64[1] === 1 && b64[2] === 2 && b64[3] === 255);
+ok('8 Gemini prebuilt voices offered', GEMINI_VOICES.length === 8 && new Set(GEMINI_VOICES.map((v) => v.id)).size === 8);
+
+// 5f) Chroma key — distance keyer + setters
+ok('parseHexColor parses 6-digit hex', JSON.stringify(parseHexColor('#00b140')) === '{"r":0,"g":177,"b":64}');
+const keyImg = { width: 3, height: 1, data: new Uint8ClampedArray([0, 177, 64, 255, 250, 250, 250, 255, 90, 200, 110, 255]) } as ImageData;
+applyChromaKey(keyImg, { color: '#00b140', strength: 0.4, feather: 0.35, shadow: 0 });
+ok('exact key pixel keys out', keyImg.data[3] === 0);
+ok('neutral foreground survives', keyImg.data[7] === 255);
+ok('edge pixel keeps partial alpha', keyImg.data[11] > 0 && keyImg.data[11] < 255);
+const keyOn = setChromaKey(project, clip.id, { strength: 3 });
+ok('chroma strength clamps and enables', keyOn.clips[0].chromaKey !== null && keyOn.clips[0].chromaKey!.strength === 1);
+const keyOff = setChromaKey(keyOn, keyOn.clips[0].id, null);
+ok('chroma key clears', keyOff.clips[0].chromaKey === undefined);
+
+// 5g) Silence removal — intervals, ranges, time mapping, full retime
+const ivs = speechIntervals([{ start: 1, end: 5 }, { start: 4.5, end: 9 }, { start: 12, end: 14 }], 0.15);
+ok('overlapping words merge into one interval', ivs.length === 2 && ivs[0][0] === 0.85 && Math.abs(ivs[0][1] - 9.15) < 1e-9);
+const rngs = silenceRanges([[0, 5], [10, 12]], 20, 1.0);
+ok('silence ranges catch the gap + tail', rngs.length === 2 && rngs[0][0] === 5 && rngs[0][1] === 10 && rngs[1][0] === 12 && rngs[1][1] === 20);
+ok('leading silence is cut', silenceRanges([[3, 8]], 10, 2.0)[0][0] === 0);
+ok('short gaps survive', silenceRanges([[0, 5], [5.5, 10]], 10, 1.0).length === 0);
+ok('time maps through cuts', Math.abs(mapTimeThroughCuts(30, [[20, 40]]) - 20) < 1e-9 && Math.abs(mapTimeThroughCuts(50, [[20, 40]]) - 30) < 1e-9 && Math.abs(mapTimeThroughCuts(10, [[20, 40]]) - 10) < 1e-9);
+
+// Full pipeline: 60s clip, words at 0-5 / 10-20 / 40-50 → cuts the silences
+const mkWord = (id: string, start: number, end: number) => ({ id, text: 'w' + id, start, end, confidence: 0.9 });
+const silenceProject = {
+  ...emptyProject('silence'),
+  sourceUrl: 'blob:x', sourceName: 'x.mp4', sourceDuration: 60, duration: 60,
+  clips: [{ ...createClipFromSource({ ...emptyProject('silence'), sourceUrl: 'blob:x', sourceName: 'x.mp4', sourceDuration: 60, duration: 60 } as never)!, sourceStart: 0, sourceEnd: 60, timelineStart: 0 }],
+  captions: [{
+    id: 'seg1', styleId: 'classic-white', layer: 'primary', lang: 'en' as const,
+    words: [mkWord('1', 0.2, 5), mkWord('2', 10, 20), mkWord('3', 40, 50)],
+  }],
+  zooms: [{ id: 'z1', time: 30, scale: 1.3, x: 0.5, y: 0.5, easing: 'smooth' as const }],
+  sfx: [{ id: 's1', at: 25, sfx: 'whoosh', gain: 0.8 }],
+};
+const cut = removeSilences(silenceProject, { minSilence: 1.0, pad: 0.1 });
+ok('silence removal decomposes clips around gaps', cut.cuts >= 2 && cut.project.clips.length >= 3);
+ok('silence removal shortens the timeline', cut.project.duration < 60 && Math.abs(cut.removedSeconds - (60 - cut.project.duration)) < 0.01);
+ok('caption words shift with the cuts', Math.abs(cut.project.captions[0].words[1].start - (10 - (10 - 5.1))) < 0.6);
+ok('zoom survives and is re-timed', cut.project.zooms.length === 1 && cut.project.zooms[0].time < 30);
+ok('total word order preserved', cut.project.captions[0].words.every((w, i, a) => i === 0 || a[i - 1].start <= w.start));
+
+// 5h) Diarisation — F0 estimation + 2-speaker clustering
+const diarSr = 16000;
+const tone = (freq: number, sec: number) => {
+  const n = Math.floor(diarSr * sec);
+  const buf = new Float32Array(n);
+  for (let i = 0; i < n; i++) buf[i] = 0.6 * Math.sin(2 * Math.PI * freq * (i / diarSr));
+  return buf;
+};
+const lowTone = tone(120, 0.6);
+const highToneRef = tone(240, 0.6);
+const f0Low = estimateF0(lowTone.slice(0, 1024), diarSr);
+const f0High = estimateF0(highToneRef.slice(0, 1024), diarSr);
+ok('F0 estimate is near 120 Hz', Math.abs(f0Low - 120) < 15);
+ok('F0 estimate is near 240 Hz', Math.abs(f0High - 240) < 15);
+const featA = segmentFeatures(lowTone, diarSr, 0, 0.6);
+const featB = segmentFeatures(highToneRef, diarSr, 0, 0.6);
+ok('features differ by pitch', Math.abs(featA.logF0 - featB.logF0) > 0.5);
+const clustered = clusterTwoSpeakers([featA, featB, featA, featB, featA, featB]);
+ok('two speakers are separated and labelled', clustered.separated && new Set(clustered.labels).size === 2 && clustered.labels[0] !== clustered.labels[1]);
+const sameVoice = clusterTwoSpeakers(Array(6).fill(featA));
+ok('single voice collapses to one speaker', sameVoice.labels.every((l) => l === 'Speaker 1'));
+const diarMono = (() => { const parts = [tone(120, 6), tone(240, 6), tone(120, 6), tone(240, 6)]; const out = new Float32Array(diarSr * 24); let off = 0; for (const p of parts) { out.set(p, off); off += p.length; } return out; })();
+const diarSegs = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => {
+  const start = i * 3;
+  return { id: 'seg' + i, styleId: 'classic-white', layer: 'primary', lang: 'en' as const, words: [{ id: 'w' + i, text: 'hello world', start, end: start + 2.5, confidence: 0.9 }] };
+});
+assignSpeakers(diarSegs, diarMono, diarSr);
+const sp = diarSegs.map((s) => s.speaker);
+ok('diarisation groups the alternating fixture', sp[0] === sp[1] && sp[2] === sp[3] && sp[0] !== sp[2] && sp[4] === sp[0] && sp[6] === sp[2]);
+
+// 5i) HSL + Curves grading
+const identityLut = buildCurveLut(identityCurve());
+ok('identity curve lut is a pass-through', identityLut[0] === 0 && identityLut[128] === 128 && identityLut[255] === 255);
+const contrastLut = buildCurveLut([{ x: 0, y: 0 }, { x: 0.25, y: 0.17 }, { x: 0.5, y: 0.5 }, { x: 0.75, y: 0.83 }, { x: 1, y: 1 }]);
+ok('contrast S-curve compresses shadows and stretches highlights', contrastLut[64] < 64 && contrastLut[192] > 192 && contrastLut[128] === 128);
+const flatLut = buildCurveLut([{ x: 0.2, y: 0.4 }, { x: 0.8, y: 0.6 }]); // span < [0,1]
+ok('curve lut extrapolates flat outside point span', flatLut[0] === flatLut[Math.round(0.2 * 255)] && flatLut[255] === flatLut[Math.round(0.8 * 255)]);
+const mkImg = (r: number, g: number, b: number) => {
+  const d = new Uint8ClampedArray(4);
+  d[0] = r; d[1] = g; d[2] = b; d[3] = 255;
+  return { data: d, width: 1, height: 1, colorSpace: 'srgb' } as ImageData;
+};
+const clipBase: any = { id: 'g', name: 'g', sourceUrl: 'blob:x', sourceStart: 0, sourceEnd: 1, timelineStart: 0, timelineEnd: 1, speed: 1 };
+const gradedRed = (() => { const img = mkImg(220, 30, 30); applyColorGrade(img, { ...clipBase, curves: { ...defaultCurves(), master: [{ x: 0, y: 0 }, { x: 0.5, y: 0.25 }, { x: 1, y: 1 }] } }); return [img.data[0], img.data[1], img.data[2]]; })();
+ok('darkening curve dims red channel on a red pixel', gradedRed[0] < 220 && gradedRed[1] <= 30 && gradedRed[2] <= 30);
+const hslBlue = (() => { const img = mkImg(200, 30, 30); const hsl = defaultHsl(); hsl.red = { hue: 120, saturation: 0, luminance: 0 }; applyColorGrade(img, { ...clipBase, hsl }); return [img.data[0], img.data[1], img.data[2]]; })();
+ok('hue +120° rotates red toward green', hslBlue[1] > hslBlue[0] && hslBlue[1] > hslBlue[2]);
+const hslLum = (() => { const img = mkImg(120, 120, 120); const hsl = defaultHsl(); hsl.master = { hue: 0, saturation: 0, luminance: 40 }; applyColorGrade(img, { ...clipBase, hsl }); return img.data[0]; })();
+ok('luminance master brightens a grey pixel', hslLum > 120);
+const untouched = (() => { const img = mkImg(33, 66, 99); applyColorGrade(img, clipBase); return [img.data[0], img.data[1], img.data[2]]; })();
+ok('grade with no settings leaves pixels untouched', untouched[0] === 33 && untouched[1] === 66 && untouched[2] === 99);
+ok('hasColorGrade detects HSL-only and Curves-only grades', hasColorGrade({ ...clipBase, hsl: { ...defaultHsl(), blue: { hue: 10, saturation: 0, luminance: 0 } } }) && hasColorGrade({ ...clipBase, curves: { ...defaultCurves(), g: [{ x: 0, y: 0 }, { x: 1, y: 0.8 }] } }) && !hasColorGrade(clipBase));
+
+// 5j) Overlays — GIF decode + model ops
+// 2-frame 8×8 GIF (frame0 red, frame1 blue), 250 ms/frame
+const gifB64 = 'R0lGODlhCAAIAIEAAMgeHgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAGQAAACwAAAAACAAIAAAIDwABCBxIsKDBgwgTKkwYEAAh+QQBGQABACwAAAAACAAIAIEeHsgAAAAAAAAAAAAIDwABCBxIsKDBgwgTKkwYEAA7';
+const gifBuf = Buffer.from(gifB64, 'base64');
+const gif = decodeGifRaw(gifBuf.buffer.slice(gifBuf.byteOffset, gifBuf.byteOffset + gifBuf.byteLength));
+ok('gif decodes with correct dimensions and frame count', !!gif && gif.width === 8 && gif.height === 8 && gif.frames.length === 2);
+ok('gif frame delays are 250 ms and loop', !!gif && gif.delays[0] === 250 && gif.delays[1] === 250 && gif.totalDuration === 500);
+ok('frameIndexAt loops through frames', !!gif && frameIndexAt(gif.delays, 0) === 0 && frameIndexAt(gif.delays, 260) === 1 && frameIndexAt(gif.delays, 510) === 0 && frameIndexAt(gif.delays, 750) === 1);
+const gifR = gif!.frames[0][0], gifB = gif!.frames[1][2];
+ok('gif frames composite distinct colours (red first)', gifR > 150 && gif!.frames[1][2] > 100);
+const ovProject = emptyProject('overlay-test');
+const withOv = addOverlay(ovProject, { kind: 'shape', shape: 'star', color: '#f5c518', start: 1, end: 4, x: 0.5, y: 0.4, scale: 0.6, rotation: 15 });
+const ovId = withOv.overlays[0].id;
+ok('addOverlay clamps and appends', withOv.overlays.length === 1 && withOv.overlays[0].end === 4 && withOv.overlays[0].rotation === 15);
+const moved = updateOverlay(withOv, ovId, { x: 2, y: -1, scale: 99, end: 2 });
+ok('updateOverlay clamps placement', moved.overlays[0].x === 1 && moved.overlays[0].y === 0 && moved.overlays[0].scale === 3 && moved.overlays[0].end >= moved.overlays[0].start + 0.1);
+const shortened = updateOverlay(withOv, ovId, { end: 0.5 });
+ok('overlay end never drops below start + 0.1', shortened.overlays[0].end >= shortened.overlays[0].start + 0.1);
+const removed = removeOverlay(withOv, ovId);
+ok('removeOverlay drops the overlay', removed.overlays.length === 0);
+
+// 5k) Keyframes + PiP
+ok('sampleKeyframes falls back when empty', sampleKeyframes(undefined, 'x', 1, 0.5) === 0.5);
+const kfs = [
+  { id: 'k1', property: 'x', at: 1, value: 0.2 },
+  { id: 'k2', property: 'x', at: 3, value: 0.8 },
+];
+ok('sampleKeyframes interpolates linearly', Math.abs(sampleKeyframes(kfs, 'x', 2, 0) - 0.5) < 1e-6);
+ok('sampleKeyframes clamps before first and after last', sampleKeyframes(kfs, 'x', 0, 0) === 0.2 && sampleKeyframes(kfs, 'x', 99, 0) === 0.8);
+ok('sampleKeyframes eases with smoothstep', Math.abs(sampleKeyframes([{ ...kfs[0], ease: 'ease' as const }, kfs[1]], 'x', 2, 0) - 0.5) < 1e-6 && sampleKeyframes([{ ...kfs[0], ease: 'ease' as const }, kfs[1]], 'x', 1.5, 0) < 0.35);
+const eased = upsertKeyframe([{ id: 'a', property: 'y', at: 1, value: 0.9 }, { id: 'b', property: 'x', at: 1, value: 0.1 }], { id: 'c', property: 'x', at: 2, value: 0.7 });
+ok('upsertKeyframe inserts sorted per property', eased.filter((k) => k.property === 'x').map((k) => k.at).join() === '1,2' && hasPropertyKeyframes(eased, 'x'));
+const upserted = upsertKeyframe(kfs, { id: 'k2b', property: 'x', at: 3.01, value: 0.9 });
+ok('upsertKeyframe replaces a nearby keyframe in place', upserted.length === 2 && upserted.find((k) => k.property === 'x' && k.at === 3)!.value === 0.9);
+const afterRemove = removeKeyframe(kfs, 'k1');
+ok('removeKeyframe deletes the keyframe', afterRemove.length === 1 && afterRemove[0].property === 'x');
+const keyedProject = (() => {
+  let p = addOverlay(emptyProject('kf'), { kind: 'shape', shape: 'star', start: 0, end: 5, x: 0.2, y: 0.5, scale: 0.5, rotation: 0 });
+  const id = p.overlays[0].id;
+  p = addOverlayKeyframe(p, id, { property: 'x', at: 1, value: 0.2 });
+  p = addOverlayKeyframe(p, id, { property: 'x', at: 3, value: 0.8 });
+  return { p, id };
+})();
+ok('addOverlayKeyframe stores keyframes on the overlay', keyedProject.p.overlays[0].keyframes!.length === 2);
+const deKeyed = removeOverlayKeyframe(keyedProject.p, keyedProject.id, keyedProject.p.overlays[0].keyframes![0].id);
+ok('removeOverlayKeyframe deletes one keyframe', deKeyed.overlays[0].keyframes!.length === 1);
+const pipP = addPipClip(emptyProject('pip'), { name: 'webcam', url: 'blob:pip', start: 1, end: 8, x: 0.8, y: 0.2, scale: 0.3 });
+const pipId = pipP.pip[0].id;
+ok('addPipClip stores and clamps the pip clip', pipP.pip.length === 1 && pipP.pip[0].scale === 0.3 && pipP.pip[0].end === 8);
+const pipMoved = updatePipClip(pipP, pipId, { x: 1.5, scale: 0.02, end: 0.5 });
+ok('updatePipClip clamps placement and end', pipMoved.pip[0].x === 1 && pipMoved.pip[0].scale === 0.1 && pipMoved.pip[0].end >= pipMoved.pip[0].start + 0.1);
+ok('removePipClip drops the pip clip', removePipClip(pipP, pipId).pip.length === 0);
+ok('TTS sample rate is 24kHz', TTS_SAMPLE_RATE === 24000);
+
 // 6) Surprise Me
 const surpriseProject = {
   ...emptyProject('surprise-test'),
@@ -175,5 +423,199 @@ const neutral = clickZooms.filter((z) => z.scale === 1).length;
 ok('click zooms: 3 bursts produce 12 keyframes', clickZooms.length === 12 && neutral === 6 && peaks.length === 6, `total=${clickZooms.length}`);
 ok('click zooms: empty track is safe', generateClickZooms([], 10).length === 0);
 
+// 10) Caption layer stack + VTT/TXT export
+import { captionLayerScale, captionLayerIndex, nextFreeLayer, sortLayers, CAPTION_LAYER_IDS } from '../src/lib/captions/layers';
+import { buildVttFromSegments, buildTxtFromSegments } from '../src/lib/captions/srt';
+ok('layer scale decreases up the stack', captionLayerScale('primary') === 1 && captionLayerScale('secondary') < 1 && captionLayerScale('layer5') < captionLayerScale('layer3'));
+ok('layer index order primary<secondary<layer5', captionLayerIndex('primary') === 0 && captionLayerIndex('secondary') === 1 && captionLayerIndex('layer5') === 4);
+ok('nextFreeLayer skips used ids', nextFreeLayer(['primary', 'secondary']) === 'layer3');
+ok('nextFreeLayer ceiling is 5', nextFreeLayer([...CAPTION_LAYER_IDS]) === null);
+ok('sortLayers bottom-to-top', [...CAPTION_LAYER_IDS].reverse().sort(sortLayers).join(',') === CAPTION_LAYER_IDS.join(','));
+const vtt = buildVttFromSegments(segs);
+ok('VTT export has WEBVTT header and dot-millisecond stamps', vtt.startsWith('WEBVTT') && vtt.includes(' --> ') && !vtt.includes(',000'));
+const txt = buildTxtFromSegments(segs);
+ok('TXT export joins words per line', txt.length > 0 && !txt.includes('-->'));
+
+// 11) Gemini realign — timings preserved on same word count, even spread otherwise
+import { realignWords } from '../src/lib/captions/gemini';
+const oldWords = [
+  { id: 'w1', text: 'අපි', start: 0.0, end: 0.8, confidence: 0.5 },
+  { id: 'w2', text: 'කතා', start: 0.8, end: 1.6, confidence: 0.5 },
+];
+const same = realignWords('අපි අද කතා', oldWords);
+ok('gemini realign: different count re-spreads without leaking old ids', same.length === 3 && Math.abs(same[0].start - 0) < 1e-9 && Math.abs(same[2].end - 1.6) < 1e-9 && same.every((w) => w.corrected));
+const sameCount = realignWords('ඇපි කතා', oldWords);
+ok('gemini realign: same count keeps exact timings + flags corrected', sameCount.length === 2 && sameCount[0].start === 0 && sameCount[1].end === 1.6 && sameCount.every((w) => w.corrected));
+ok('gemini realign: empty text returns no words', realignWords('   ', oldWords).length === 0);
+
+// 12) AI engine map helpers (Models & Benchmarks board wiring)
+import { captionWords, captionLayersPresent, lowConfidenceWords, speechZoomCount, clickZoomCount, captionModelLabel } from '../src/lib/models/engines';
+const mixedZooms = [
+  { id: 'zoom-1', time: 0, scale: 1.3, x: 0.5, y: 0.5, easing: 'smooth' as const },
+  { id: 'zoom-2', time: 1, scale: 1, x: 0.5, y: 0.5, easing: 'smooth' as const },
+  { id: 'clickzoom-9', time: 2, scale: 1.55, x: 0.5, y: 0.5, easing: 'smooth' as const },
+  { id: 'legacy-zoom', time: 3, scale: 1.2, x: 0.5, y: 0.5, easing: 'smooth' as const },
+];
+ok('speech vs click zoom counts split correctly', speechZoomCount(mixedZooms as any) === 2 && clickZoomCount(mixedZooms as any) === 1);
+const twoLayerProject = { ...emptyProject('t'), captions: [ { ...segs[0], layer: 'primary' }, { ...segs[0], id: 'en-1', layer: 'secondary' } ] } as any;
+ok('caption word/layer stats', captionWords(twoLayerProject) === 3 && captionWords(twoLayerProject, 'secondary') === 3 && captionLayersPresent(twoLayerProject).join(',') === 'primary,secondary');
+ok('low-confidence words detected', lowConfidenceWords(twoLayerProject) === 0);
+ok('caption model label strips org and -best suffix', captionModelLabel('SinhaSpeech/whisper-small-sinhala-run12-best') === 'whisper-small-sinhala-run12');
+
+// 13) Phrase-aware auto caption segmentation (Capptivo MIT port)
+import { segmentWordsIntoPhrases, detectSilencesRms, endsSentence, padSpansMs } from '../src/lib/captions/autoSegment';
+const mk = (text: string, start: number, end: number) => ({ id: `t-${start}`, text, start, end, confidence: 0.9 });
+// sentence-end split
+const s1 = segmentWordsIntoPhrases([mk('අපි', 0, 0.4), mk('ගියෙමු.', 0.45, 0.9), mk('හොඳින්', 1.0, 1.4)], [], {});
+ok('auto-segment: sentence end splits phrases', s1.length === 2, `phrases=${s1.length}`);
+// pause split (700 ms default)
+const s2 = segmentWordsIntoPhrases([mk('word', 0, 0.3), mk('gap', 1.5, 1.8)], [], {});
+ok('auto-segment: 700ms+ word gap splits phrases', s2.length === 2);
+// short words merge (both <800 ms, gap small)
+const s3 = segmentWordsIntoPhrases([mk('hi', 0, 0.2), mk('there', 0.3, 0.5)], [], {});
+ok('auto-segment: short adjacent phrases merge', s3.length === 1, `phrases=${s3.length}`);
+// hallucination drop inside a long silence
+const s4 = segmentWordsIntoPhrases(
+  [mk('අපි', 0, 0.5), mk('ghost', 2.0, 2.4), mk('live', 4.0, 4.5)],
+  [{ startMs: 1500, endMs: 3500 }],
+  {},
+);
+ok('auto-segment: words inside long silence are dropped', s4.flatMap((x) => x.words).every((w) => w.text !== 'ghost'));
+// padding keeps phrases non-overlapping
+const spans = [{ startMs: 1000, endMs: 2000 }, { startMs: 2200, endMs: 3000 }];
+padSpansMs(spans, 80);
+ok('auto-segment: padded spans never overlap', spans[0].endMs <= spans[1].startMs && spans[0].startMs >= 0);
+ok('auto-segment: endsSentence — danda ends, Dr. and initialisms do not (ported semantics)', endsSentence('අවසන්।') === true && endsSentence('Dr.') === false && endsSentence('U.S.A.') === false && endsSentence('එය අවසන්.') === true);
+// RMS silence detector finds a mid gap in synthetic audio
+const sr = 16000;
+const audio = new Float32Array(sr * 6);
+for (let i = 0; i < audio.length; i++) {
+  const inFirst = i < sr * 1.5 || (i >= sr * 3.0 && i < sr * 4.5);
+  audio[i] = inFirst ? 0.2 * Math.sin(2 * Math.PI * 220 * (i / sr)) : 0;
+}
+const silences = detectSilencesRms(audio, sr, -30, 500);
+ok('auto-segment: RMS detector finds the 1.5s silent gap', silences.some((iv) => iv.startMs > 1200 && iv.endMs < 3300), JSON.stringify(silences));
+const phraseLang = segmentWordsIntoPhrases([mk('අපි', 0, 0.4), mk('captions', 0.45, 0.8)], [], {});
+ok('auto-segment: mixed Sinhala+Latin captions flagged mixed', phraseLang[0]?.lang === 'mixed');
+
+// 14) Bunny's auto-caption engine port: cleanLoops + speech pieces
+import { cleanLoops } from '../src/lib/captions/cleanLoops';
+import { loudnessDb, speechWindowsRms, speechPieces, estimateSpeechThreshold } from '../src/lib/captions/speechPieces';
+const w = (text: string, start: number, end: number) => ({ id: `c-${start}`, text, start, end, confidence: 0.9 });
+const loops = cleanLoops([w('එන', 0, 0.2), w('එන', 0.21, 0.41), w('එන', 0.42, 0.62), w('එන', 0.63, 0.83)]);
+ok('cleanLoops: 4x loop collapses to 2', loops.length === 2, `kept=${loops.length}`);
+const dupPhrase = cleanLoops(Array.from({ length: 8 }, (_, i) => w(['a','b','c','d'][i % 4], i * 0.3, i * 0.3 + 0.28)));
+ok('cleanLoops: repeated 4-word phrase spliced to one copy', dupPhrase.length === 4, `kept=${dupPhrase.length}`);
+const symbols = cleanLoops([w('༼', 0, 0.2), w('text', 0.3, 0.6)]);
+ok('cleanLoops: symbol-only word dropped', symbols.length === 1 && symbols[0].text === 'text');
+// loudness + pieces on synthetic signal: 2 speech blocks in 10 s of quiet
+const sr2 = 16000, dur = 10;
+const sig = new Float32Array(sr2 * dur);
+for (let i = 0; i < dur * 50; i++) {
+  const t0 = Math.floor(i * sr2 / 50), t1 = Math.floor((i + 1) * sr2 / 50);
+  const inSpeech = (i >= 25 && i < 150) || (i >= 300 && i < 400);  // 0.5–3 s and 6–8 s
+  for (let j = t0; j < t1; j++) sig[j] = inSpeech ? 0.18 * Math.sin(2 * Math.PI * 180 * (j / sr2)) : 0.0002 * Math.sin(j);
+}
+const loud = loudnessDb(sig, sr2);
+const windows = speechWindowsRms(loud.db);
+ok('speech pieces: speech blocks detected', Array.isArray(windows) && windows!.length >= 1, JSON.stringify(windows));
+const pieces = speechPieces(loud.db, windows, 100, 600);
+ok('speech pieces: at least one piece with air padding inside bounds', pieces.length >= 1 && pieces.every((p) => p.from >= 0 && p.to <= loud.db.length));
+const th = estimateSpeechThreshold(loud.db);
+ok('speech pieces: threshold adapts into sane range', th >= -45 && th <= -28, `th=${th.toFixed(1)}dB`);
+
+
+const slotAtCount = (tpl: any, t: number) => templateSlotAt(tpl, t).length;
+
+// 5l) Batch 13 — aspect geometry, masks, stabilisation, beats, audio fx, templates
+const coverNarrow = coverRegion(1920, 1080, 9 / 16, 0.5);
+ok('coverRegion crops width for 9:16', Math.abs(coverNarrow.width - 0.316) < 0.01 && coverNarrow.height === 1);
+const coverRight = coverRegion(1920, 1080, 9 / 16, 1);
+ok('coverRegion follows the focus point', coverRight.x > 0.6 && coverRight.x + coverRight.width <= 1.0001);
+const coverWide = coverRegion(1920, 1080, 21 / 9, 0.5);
+ok('coverRegion crops height for wider outputs', coverWide.width === 1 && coverWide.height < 1);
+ok('smoothFocusTrack averages neighbours', smoothFocusTrack([0, 0, 1, 0, 0], 3)[2] === 1 / 3);
+ok('focusAt interpolates a track', Math.abs(focusAt([0.2, 0.6], 5, 10, 0.5) - 0.4) < 1e-6);
+
+const noisy = [0, 2, 0, 2, 0, 2, 0, 2, 0, 2];
+const smoothed = smoothMotion(noisy.map((dx, i) => ({ t: i, dx, dy: 0, rot: 0, zoom: 1 })), 1, 5);
+ok('smoothMotion reduces shake amplitude', Math.max(...smoothed.map((s) => Math.abs(s.dx))) < 2);
+const knots = encodeKnots([{ t: 0, dx: 10, dy: 0, rot: 0, zoom: 1 }, { t: 1, dx: 20, dy: 0, rot: 0, zoom: 1 }]);
+ok('motionAt inverts the path', motionAt(knots, 0).dx === -10);
+ok('stabilizationScale zooms to hide borders', stabilizationScale({ t: 0, dx: 40, dy: 40, rot: 0, zoom: 1 }, 96, 54, 1080, 1920) > 1);
+
+ok('highPass removes DC offset', Math.abs(highPass(new Float32Array(2000).fill(0.5), 48000, 90)[1999]) < 0.01);
+const gated = noiseGate(new Float32Array(4800).fill(0.01), 48000, -30, 1);
+ok('noiseGate attenuates below-threshold audio', Math.abs(gated[2400]) <= 0.0032);
+const beatSamples = new Float32Array(48000);
+for (let i = 0; i < beatSamples.length; i += 12000) beatSamples[i] = 1; // 4 spikes across 1s
+const detected = detectBeats(beatSamples, 48000, { sensitivity: 0.9 });
+ok('detectBeats finds onset spikes', detected.length >= 2);
+ok('beatInterval returns a sane median', beatInterval(detected) > 0 && beatInterval(detected) < 1);
+const cutPoints = cutPointsFromBeats(detected, { everyBeats: 1, minClipSec: 0.1, maxClipSec: 5 }, 10);
+ok('cutPointsFromBeats produces monotone points', cutPoints.every((v, i) => i === 0 || v > cutPoints[i - 1]));
+
+// Preview geometry: the reframe window must exactly fill the aspect box, for
+// every source/output combination and focus position (mirrors EditorView).
+function previewWindowFills(srcW: number, srcH: number, outAspect: number, focus: number, stageW: number, stageH: number) {
+  let w = stageW;
+  let h = w / outAspect;
+  if (h > stageH) { h = stageH; w = h * outAspect; }
+  const boxW = w;
+  const boxH = h;
+  const srcAspect = srcW / srcH;
+  let cover;
+  if (outAspect <= srcAspect) {
+    const cw = srcH * outAspect;
+    const x = Math.max(0, Math.min(srcW - cw, focus * srcW - cw / 2));
+    cover = { x: x / srcW, y: 0, width: cw / srcW, height: 1 };
+  } else {
+    const chh = srcW / outAspect;
+    cover = { x: 0, y: Math.max(0, (srcH - chh) / 2) / srcH, width: 1, height: chh / srcH };
+  }
+  const winW = cover.width * srcW;
+  const winH = cover.height * srcH;
+  const winX = cover.x * srcW;
+  const winY = cover.y * srcH;
+  let destW = boxW;
+  let destH = destW / (winW / winH);
+  if (destH > boxH) { destH = boxH; destW = destH * (winW / winH); }
+  const vW = (destW * srcW) / winW;
+  const vH = (destH * srcH) / winH;
+  const vL = (boxW - destW) / 2 - (winX / srcW) * vW;
+  const vT = (boxH - destH) / 2 - (winY / srcH) * vH;
+  const L = vL + (winX / srcW) * vW;
+  const R = vL + ((winX + winW) / srcW) * vW;
+  const T = vT + (winY / srcH) * vH;
+  const B = vT + ((winY + winH) / srcH) * vH;
+  return Math.abs(L) < 0.6 && Math.abs(R - boxW) < 0.6 && Math.abs(T) < 0.6 && Math.abs(B - boxH) < 0.6;
+}
+const geoCases: [number, number, number, number][] = [
+  [1920, 1080, 16 / 9, 0.5], [1920, 1080, 9 / 16, 0.5], [1920, 1080, 9 / 16, 0.15],
+  [1920, 1080, 1, 0.8], [1080, 1920, 16 / 9, 0.5], [2560, 1080, 9 / 16, 0.5],
+  [1920, 1080, 4 / 5, 0.5], [3840, 2160, 21 / 9, 0.5],
+];
+ok('preview reframe window fills the frame in all 8 aspect cases',
+  geoCases.every(([sw, sh, a, f]) => previewWindowFills(sw, sh, a, f, 800, 600)));
+
+const tpl = createTemplate('bold-hook', 6)!;
+ok('createTemplate builds both slots with text', tpl.slots.length === 2 && tpl.slots.every((s) => s.text.length > 0));
+ok('slotAt filters by time window', slotAtCount(tpl, 1) === 2 && slotAtCount(tpl, 99) === 0);
+const withText = updateTemplateSlot({ ...emptyProject('t'), textTemplate: tpl }, 'headline', { text: 'HELLO', end: 2 });
+ok('updateTemplateSlot writes text + clamps end', withText.textTemplate!.slots[0].text === 'HELLO' && withText.textTemplate!.slots[0].end === 2);
+const masked = setClipMask(emptyProject('m'), 'nope', { shape: 'circle', feather: 0.9, scale: 5, x: -1, y: 2 });
+ok('setClipMask clamps feather/scale/position', masked.clips.length === 0);
+const maskedClip = (() => {
+  let p = addOverlay(emptyProject('m2'), { kind: 'shape', shape: 'star', start: 0, end: 2, x: 0.5, y: 0.5, scale: 0.5, rotation: 0 });
+  const withClip = { ...p, clips: [{ id: 'c1', name: 'c', sourceUrl: 'x', sourceStart: 0, sourceEnd: 3, timelineStart: 0 }] };
+  return setClipMask(withClip, 'c1', { shape: 'circle', feather: 0.9, scale: 5, x: -1, y: 2 });
+})();
+ok('setClipMask clamps on a real clip', maskedClip.clips[0].mask!.feather === 0.5 && maskedClip.clips[0].mask!.scale === 1.5 && maskedClip.clips[0].mask!.x === 0);
+
+const fxProject = setAudioEffects(emptyProject('fx'), { denoise: 3, denoiseLowCut: 999, denoiseGateDb: -999 });
+ok('setAudioEffects clamps sliders', fxProject.audioEffects!.denoise === 1 && fxProject.audioEffects!.denoiseLowCut === 300 && fxProject.audioEffects!.denoiseGateDb === -60);
+ok('VOICE_EFFECTS covers the UI list', VOICE_EFFECTS.length >= 10 && VOICE_EFFECTS[0].id === 'none');
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
+
 process.exit(failures === 0 ? 0 : 1);

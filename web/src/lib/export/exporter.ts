@@ -5,14 +5,29 @@
 // transitions and SFX mixing.
 
 import type { ExportSettings, Project } from '../../types';
-import { buildSrtFromSegments } from '../captions/srt';
+import { buildSrtFromSegments, buildVttFromSegments, buildTxtFromSegments } from '../captions/srt';
+import { CAPTION_LAYER_IDS as LAYER_STACK } from '../captions/layers';
 import { convertSrtToFmAbhaya } from '../captions/fmAbhaya';
 import { sampleZooms } from '../fx/autoZoom';
-import { clipAtTime, clipDuration, sourceTimeForTimeline } from '../timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip, hasSpeedRamp } from '../timeline/project';
+import { composeClipFilter } from '../fx/color';
+import { applyChromaKey } from '../fx/chromaKey';
+import { applyColorGrade, hasColorGrade } from '../fx/colorGrade';
+import { drawOverlays, drawPipSampled } from '../overlays/render';
+import { prefetchOverlayGifs } from '../overlays/gif';
+import { sampleKeyframes } from '../timeline/keyframes';
+import type { PipClip } from '../../types';
+import { getCachedVoiceover } from '../audio/tts';
+import { getCachedAudioClip } from '../audio/import';
 import { getPersonMask, upscaleMask } from '../recorder/segmenter';
 import { drawCaptionSegment } from './renderCaption';
 import { playSfx, getSharedAudioContext, type SfxName } from '../audio/sfx';
 import { renderMusicTrack } from '../audio/music';
+import { aspectRatio, coverRegion } from '../frame/aspect';
+import { applyMaskPath } from '../fx/mask';
+import { motionAt, stabilizationScale } from '../fx/stabilize';
+import { getMotionKnots, getAudioProcessing } from '../audio/runtime';
+import { drawTextTemplate } from '../text/renderTemplate';
 
 export interface ExportProgress {
   phase: 'preparing' | 'rendering' | 'finalizing';
@@ -60,20 +75,37 @@ export function downloadTextFile(filename: string, text: string, mime = 'text/pl
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-export function exportFmAbhayaSrt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary') {
+export function exportFmAbhayaSrt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary', speakerLabels = false) {
   const segs = project.captions.filter((s) => (layer === 'both' ? true : s.layer === layer));
   downloadTextFile(
     `${project.name.replace(/\s+/g, '-').toLowerCase() || 'captions'}.fm-abhaya.srt`,
-    convertSrtToFmAbhaya(buildSrtFromSegments(segs)),
+    convertSrtToFmAbhaya(buildSrtFromSegments(segs, speakerLabels)),
     'application/x-subrip',
   );
 }
 
-export function exportSrt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary') {
+export function exportVtt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary', speakerLabels = false) {
+  const segs = project.captions.filter((s) => (layer === 'both' ? true : s.layer === layer));
+  downloadTextFile(
+    `${project.name.replace(/\s+/g, '-').toLowerCase() || 'captions'}.vtt`,
+    buildVttFromSegments(segs, speakerLabels),
+    'text/vtt',
+  );
+}
+
+export function exportTxt(project: Project, speakerLabels = false) {
+  downloadTextFile(
+    `${project.name.replace(/\s+/g, '-').toLowerCase() || 'transcript'}.txt`,
+    buildTxtFromSegments(project.captions.filter((s) => s.layer === 'primary'), speakerLabels),
+    'text/plain',
+  );
+}
+
+export function exportSrt(project: Project, layer: 'primary' | 'secondary' | 'both' = 'primary', speakerLabels = false) {
   const segs = project.captions.filter((s) => (layer === 'both' ? true : s.layer === layer));
   downloadTextFile(
     `${project.name.replace(/\s+/g, '-').toLowerCase() || 'captions'}.srt`,
-    buildSrtFromSegments(segs),
+    buildSrtFromSegments(segs, speakerLabels),
     'application/x-subrip',
   );
 }
@@ -118,6 +150,20 @@ export async function exportVideo(
     bitrate = preset.bitrate;
   }
 
+  // Aspect-ratio switch: the raster is reconfigured to the chosen ratio at the
+  // same long-side resolution (short side scaled down).
+  const outAspect = aspectRatio(settings.aspect);
+  if (settings.aspect && settings.aspect !== '16:9') {
+    const long = Math.max(width, height);
+    if (outAspect >= 1) {
+      width = Math.round(long);
+      height = Math.max(16, Math.round(long / outAspect));
+    } else {
+      height = Math.round(long);
+      width = Math.max(16, Math.round(long * outAspect));
+    }
+  }
+
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -130,9 +176,57 @@ export async function exportVideo(
   const elementSource = audioCtx.createMediaElementSource(sourceVideo);
   const gain = audioCtx.createGain();
   gain.gain.value = 1;
-  elementSource.connect(gain);
-  gain.connect(mediaDest);
-  gain.connect(audioCtx.destination);
+  // Program audio: when the user has prepared processed audio (denoise +
+  // voice effect), the element is muted and the processed buffer is scheduled
+  // instead — it is already rate-matched to the timeline.
+  const processed = project.audioEffects && (project.audioEffects.denoise > 0.001 || (project.audioEffects.voice ?? 'none') !== 'none')
+    ? getAudioProcessing('program')
+    : null;
+  let processedSource: AudioBufferSourceNode | null = null;
+  if (processed) {
+    gain.gain.value = 0;
+    processedSource = audioCtx.createBufferSource();
+    processedSource.buffer = processed;
+    const pGain = audioCtx.createGain();
+    pGain.gain.value = 1;
+    processedSource.connect(pGain).connect(mediaDest);
+  } else {
+    elementSource.connect(gain);
+    gain.connect(mediaDest);
+    gain.connect(audioCtx.destination);
+  }
+
+  // ── Imported audio clip — mixed into the export audio ───────────────────
+  let audioClipSource: AudioBufferSourceNode | null = null;
+  if (project.audioClip) {
+    const clipBuffer = getCachedAudioClip(project.audioClip.id);
+    if (clipBuffer) {
+      audioClipSource = audioCtx.createBufferSource();
+      audioClipSource.buffer = clipBuffer;
+      const clipGain = audioCtx.createGain();
+      clipGain.gain.value = project.audioClip.gain;
+      audioClipSource.connect(clipGain).connect(mediaDest);
+      audioClipSource.start(audioCtx.currentTime + 0.05 + project.audioClip.at);
+    } else {
+      console.warn('[export] imported audio has no cached PCM (page was reloaded?) — exporting without it');
+    }
+  }
+
+  // ── AI voiceover (Gemini TTS) — cue rendered into the audio mix ─────────
+  let voiceoverSource: AudioBufferSourceNode | null = null;
+  if (project.voiceover) {
+    const voBuffer = getCachedVoiceover(project.voiceover.id);
+    if (voBuffer) {
+      voiceoverSource = audioCtx.createBufferSource();
+      voiceoverSource.buffer = voBuffer;
+      const voGain = audioCtx.createGain();
+      voGain.gain.value = 1;
+      voiceoverSource.connect(voGain).connect(mediaDest);
+      voiceoverSource.start(audioCtx.currentTime + 0.05 + project.voiceover.at);
+    } else {
+      console.warn('[export] voiceover cue has no cached PCM (page was reloaded?) — exporting without it');
+    }
+  }
 
   const { mime, ext } = pickMimeType(settings.container);
   const canvasStream = canvas.captureStream(settings.fps);
@@ -150,12 +244,26 @@ export async function exportVideo(
   });
 
   const totalTimeline = project.duration || project.clips.reduce((e, c) => Math.max(e, c.timelineStart + clipDuration(c)), 0);
+  sourceVideo.playbackRate = 1;
   const sfxQueue = settings.includeSfx
     ? [...project.sfx].sort((a, b) => a.at - b.at)
     : [];
 
   onProgress?.({ phase: 'preparing', progress: 0, elapsedSec: 0 });
+  // Pre-decode GIF overlays so frame selection during render is cache-only
+  try {
+    await prefetchOverlayGifs(project.overlays ?? []);
+  } catch {
+    console.warn('[export] GIF overlay prefetch failed — overlays will be skipped if decoding fails');
+  }
   recorder.start(250);
+  if (processedSource) {
+    try {
+      processedSource.start(audioCtx.currentTime + 0.05);
+    } catch {
+      /* already started */
+    }
+  }
   const startedAt = performance.now();
 
   const maskCanvas = document.createElement('canvas');
@@ -209,6 +317,9 @@ export async function exportVideo(
 
   sourceVideo.pause();
   try { musicSource?.stop(); } catch { /* already ended */ }
+  try { voiceoverSource?.stop(); } catch { /* already ended */ }
+  try { audioClipSource?.stop(); } catch { /* already ended */ }
+  try { processedSource?.stop(); } catch { /* already ended */ }
   elementSource.disconnect();
   onProgress?.({ phase: 'finalizing', progress: 0.995, elapsedSec: (performance.now() - startedAt) / 1000 });
   if (recorder.state !== 'inactive') recorder.stop();
@@ -277,8 +388,83 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
   for (const clip of clips) {
     if (signal?.cancelled) return;
 
-    // Position the source at the in-point of this clip
+    // Freeze frames render a still; reverse clips cannot be played by the
+    // media element, so step backwards deterministically by wall clock.
+    const stepped = clip.freezeAt != null || clip.reverse || hasSpeedRamp(clip);
+    if (stepped) {
+      await seekVideo(sourceVideo, clip.freezeAt ?? (clip.reverse ? clip.sourceEnd - 0.001 : sourceTimeForClip(clip, clip.timelineStart)));
+      sourceVideo.pause();
+      const clipDurLocal = clipDuration(clip);
+      const wallStart = performance.now();
+      const clipStartTimelineLocal = clip.timelineStart;
+      await new Promise<void>((resolve, reject) => {
+        let raf = 0;
+        let failed: unknown = null;
+        const tick = async () => {
+          if (failed) return;
+          if (signal?.cancelled) {
+            sourceVideo.pause();
+            cancelAnimationFrame(raf);
+            resolve();
+            return;
+          }
+          const wallElapsed = (performance.now() - wallStart) / 1000;
+          if (wallElapsed >= clipDurLocal) {
+            sourceVideo.pause();
+            resolve();
+            return;
+          }
+          const tlT = clipStartTimelineLocal + wallElapsed;
+          timelineT = tlT;
+          const srcT = sourceTimeForClip(clip, tlT);
+          if (clip.freezeAt == null) {
+            try {
+              await seekVideo(sourceVideo, srcT);
+            } catch {
+              /* keep the last decoded frame */
+            }
+          }
+          try {
+            await drawFrame(ctx, sourceVideo, project, settings, tlT, srcT, width, height, maskCanvas, maskCtx, personCanvas, personCtx, needPersonPass, captionTiming);
+          } catch (err) {
+            failed = err;
+            sourceVideo.pause();
+            cancelAnimationFrame(raf);
+            reject(err);
+            return;
+          }
+          for (const evt of sfxQueue) {
+            if (evt.at <= tlT && !playedSfx.has(evt.id)) {
+              playedSfx.add(evt.id);
+              try {
+                playSfx(audioCtx, mediaDest, evt.sfx as SfxName, audioCtx.currentTime + 0.03, evt.gain);
+              } catch (e) {
+                console.warn('[export] sfx failed', evt.sfx, e);
+              }
+            }
+          }
+          const elapsed = (performance.now() - startedAt) / 1000;
+          onProgress?.({
+            phase: 'rendering',
+            progress: Math.min(0.99, tlT / Math.max(0.001, totalTimeline)),
+            elapsedSec: elapsed,
+          });
+          raf = requestAnimationFrame(() => void tick());
+        };
+        raf = requestAnimationFrame(() => void tick());
+      });
+      continue;
+    }
+
+    // Position the source at the in-point of this clip, honoring speed
     await seekVideo(sourceVideo, clip.sourceStart);
+    sourceVideo.playbackRate = clip.speed ?? 1;
+    try {
+      (sourceVideo as HTMLVideoElement & { preservesPitch: boolean }).preservesPitch = true;
+      (sourceVideo as HTMLVideoElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
+    } catch {
+      /* preservesPitch unsupported — export keeps browser default */
+    }
     await sourceVideo.play();
 
     const clipEndSource = clip.sourceEnd;
@@ -296,7 +482,7 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
           return;
         }
         const srcT = sourceVideo.currentTime;
-        timelineT = clipStartTimeline + (srcT - clip.sourceStart);
+        timelineT = clipStartTimeline + (srcT - clip.sourceStart) / (clip.speed ?? 1);
 
         try {
           await drawFrame(ctx, sourceVideo, project, settings, timelineT, srcT, width, height, maskCanvas, maskCtx, personCanvas, personCtx, needPersonPass, captionTiming);
@@ -340,6 +526,15 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
   }
 }
 
+// Scratch canvas for chroma-keyed frames (module-level: one export at a time)
+let keyScratch: HTMLCanvasElement | null = null;
+function getKeyScratch(): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
+  if (!keyScratch) {
+    keyScratch = document.createElement('canvas');
+  }
+  return { canvas: keyScratch, ctx: keyScratch.getContext('2d')! };
+}
+
 function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
   const radius = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
@@ -353,15 +548,21 @@ function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: n
 
 function drawBackdrop(
   ctx: CanvasRenderingContext2D,
-  video: HTMLVideoElement,
+  video: CanvasImageSource,
   vw: number,
   vh: number,
   width: number,
   height: number,
-  kind: 'blur' | 'sunset' | 'ocean' | 'studio' | 'light' | 'black',
+  kind: 'blur' | 'sunset' | 'ocean' | 'studio' | 'light' | 'black' | 'custom',
+  customColor?: string,
 ): void {
   if (kind === 'black') {
     ctx.fillStyle = '#050507';
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
+  if (kind === 'custom') {
+    ctx.fillStyle = customColor && /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(customColor) ? customColor : '#1e293b';
     ctx.fillRect(0, 0, width, height);
     return;
   }
@@ -410,6 +611,50 @@ function drawBackdrop(
   ctx.fillRect(0, 0, width, height);
 }
 
+// ── Picture-in-picture (second video source) ────────────────────────────────
+const pipVideoCache = new Map<string, HTMLVideoElement>();
+
+async function getPipVideo(pip: PipClip): Promise<HTMLVideoElement | null> {
+  const cached = pipVideoCache.get(pip.id);
+  if (cached) return cached;
+  const video = document.createElement('video');
+  video.src = pip.url;
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.addEventListener('loadedmetadata', () => resolve(), { once: true });
+      video.addEventListener('error', () => reject(new Error('pip video failed to load')), { once: true });
+    });
+    pipVideoCache.set(pip.id, video);
+    return video;
+  } catch {
+    return null;
+  }
+}
+
+async function drawPipClips(
+  ctx: CanvasRenderingContext2D,
+  pips: PipClip[],
+  t: number,
+  frameW: number,
+  frameH: number,
+): Promise<void> {
+  for (const pip of pips) {
+    if (t < pip.start || t > pip.end) continue;
+    const video = await getPipVideo(pip);
+    if (!video) continue;
+    const srcT = Math.min(Math.max(0, t - pip.start), Math.max(0, (video.duration || 1) - 0.05));
+    try {
+      await seekVideo(video, srcT);
+    } catch {
+      /* keep the last decoded pip frame */
+    }
+    drawPipSampled(ctx, video, video.videoWidth || 1280, video.videoHeight || 720, pip, t, frameW, frameH);
+  }
+}
+
 function seekVideo(video: HTMLVideoElement, t: number): Promise<void> {
   return new Promise((resolve) => {
     if (Math.abs(video.currentTime - t) < 0.004) {
@@ -445,29 +690,151 @@ async function drawFrame(
 
   const vw = video.videoWidth || 1920;
   const vh = video.videoHeight || 1080;
-  const srcAspect = vw / vh;
-  const dstAspect = width / height;
-  let cw: number, ch: number;
-  if (srcAspect > dstAspect) {
-    cw = width;
-    ch = Math.round(width / srcAspect);
-  } else {
-    ch = height;
-    cw = Math.round(height * srcAspect);
+
+  // Active clip's render region: crop window (fractions of the source),
+  // quarter-turn rotation and mirror flips. Cover-fit keeps the region free
+  // of distortion; the rounded-corner clip handles overflow.
+  const regionClip = clipAtTime(project.clips, t).clip;
+  const regionCrop = regionClip?.crop ?? null;
+  const regionRot = regionClip?.rotation ?? 0;
+  const regionFlipH = Boolean(regionClip?.flipH);
+  const regionFlipV = Boolean(regionClip?.flipV);
+  const rsx = regionCrop ? regionCrop.x * vw : 0;
+  const rsy = regionCrop ? regionCrop.y * vh : 0;
+  const rsw = regionCrop ? Math.max(2, regionCrop.width * vw) : vw;
+  const rsh = regionCrop ? Math.max(2, regionCrop.height * vh) : vh;
+
+  // Chroma key + HSL/Curves grade — single scratch pass per draw; backdrop and
+  // person pass reuse it. Pixel passes must happen before the CSS-filter draw.
+  const gradeNeeded = hasColorGrade(regionClip);
+  let frameSource: CanvasImageSource = video;
+  if (regionClip && (regionClip.chromaKey || gradeNeeded)) {
+    const { canvas, ctx: kctx } = getKeyScratch();
+    if (canvas.width !== vw || canvas.height !== vh) {
+      canvas.width = vw;
+      canvas.height = vh;
+    }
+    kctx.clearRect(0, 0, vw, vh);
+    kctx.drawImage(video, 0, 0, vw, vh);
+    try {
+      const img = kctx.getImageData(0, 0, vw, vh);
+      if (regionClip.chromaKey) applyChromaKey(img, regionClip.chromaKey);
+      if (gradeNeeded) applyColorGrade(img, regionClip);
+      kctx.putImageData(img, 0, 0);
+      frameSource = canvas;
+    } catch {
+      frameSource = video; // cross-origin taint — skip pixel passes, keep export alive
+    }
   }
-  const cx = (width - cw) / 2;
-  const cy = (height - ch) / 2;
+
+  const drawRegion = (
+    target: CanvasRenderingContext2D,
+    img: CanvasImageSource,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    dx: number,
+    dy: number,
+    dw: number,
+    dh: number,
+    radius: number,
+  ) => {
+    const cxF = dx + dw / 2;
+    const cyF = dy + dh / 2;
+    const sideways = regionRot % 180 !== 0;
+    const boxW = sideways ? dh : dw;
+    const boxH = sideways ? dw : dh;
+    const regionAspect = sw / sh;
+    let destW = boxW;
+    let destH = destW / regionAspect;
+    if (destH < boxH) {
+      destH = boxH;
+      destW = destH * regionAspect;
+    }
+    target.save();
+    if (radius > 0) {
+      roundRectPath(target, dx, dy, dw, dh, radius);
+      target.clip();
+    }
+    // Shape mask clips the frame itself (inside the rounded composition box).
+    const clipMask = regionClip?.mask ?? null;
+    if (clipMask && clipMask.shape !== 'none') {
+      applyMaskPath(target, clipMask, dw, dh);
+      target.clip();
+    }
+    // Stabilisation: counter-translate/rotate by the smoothed camera path.
+    const knots = regionClip?.stabilize ? getMotionKnots(regionClip.id) : null;
+    let stabDx = 0;
+    let stabDy = 0;
+    let stabScale = 1;
+    let stabRot = 0;
+    if (knots && knots.length) {
+      const k = motionAt(knots, sourceT);
+      stabDx = k.dx;
+      stabDy = k.dy;
+      stabRot = k.rot;
+      stabScale = stabilizationScale(k, vw, vh, dw, dh);
+    }
+    target.translate(cxF, cyF);
+    if (regionRot) target.rotate((regionRot * Math.PI) / 180);
+    target.scale(regionFlipH ? -1 : 1, regionFlipV ? -1 : 1);
+    if (stabScale !== 1 || stabDx !== 0 || stabDy !== 0 || stabRot !== 0) {
+      // Knots are in *source* pixels; the draw space is destW × destH.
+      target.translate((stabDx / Math.max(1, vw)) * destW, (stabDy / Math.max(1, vh)) * destH);
+      target.rotate(stabRot);
+      target.scale(stabScale, stabScale);
+    }
+    target.drawImage(img, sx, sy, sw, sh, -destW / 2, -destH / 2, destW, destH);
+    // ── Motion blur: sample the frame a fraction of a shutter further along
+    // and composite with low alpha, smearing only fast movement.
+    const blur = Math.min(1, Math.max(0, settings.motionBlur ?? 0));
+    if (blur > 0.01 && img instanceof HTMLVideoElement) {
+      const shutter = 0.012 * blur * Math.max(1, (img.playbackRate || 1));
+      // Offset in *draw space* proportional to clip speed — a still frame has
+      // zero offset because its playbackRate is 0 in the stepped path.
+      const vel = (img.playbackRate || 0) * shutter * destW * 0.9;
+      if (Math.abs(vel) > 0.5) {
+        target.globalAlpha = 0.35 * blur;
+        for (let k = 1; k <= 3; k++) {
+          target.drawImage(img, sx, sy, sw, sh, -destW / 2 + (vel * k) / 3, -destH / 2, destW, destH);
+        }
+        target.globalAlpha = 1;
+      }
+    }
+    target.restore();
+  };
+
+  const activeClipForCrop = clipAtTime(project.clips, t).clip;
+  const dstAspect = width / height;
+  // Auto reframe: when the output is narrower than the source (16:9 → 9:16),
+  // the visible window is a crop that follows the subject; otherwise the
+  // classic cover-fit applies.
+  const focus = activeClipForCrop?.reframeFocus ?? 0.5;
+  const cover = coverRegion(rsw, rsh, dstAspect, focus);
+  const frameCrop = {
+    sx: rsx + cover.x * rsw,
+    sy: rsy + cover.y * rsh,
+    sw: Math.max(4, cover.width * rsw),
+    sh: Math.max(4, cover.height * rsh),
+  };
+  // The composed frame fills the whole canvas (minus the padding applied below).
+  const cw = width;
+  const ch = height;
+  const cx = 0;
+  const cy = 0;
+  const srcAspect = frameCrop.sw / frameCrop.sh;
 
   // ── Backdrop ──────────────────────────────────────────────────────────────
   if (settings.greenScreen) {
     ctx.fillStyle = '#00ff00';
     ctx.fillRect(0, 0, width, height);
   } else {
-    drawBackdrop(ctx, video, vw, vh, width, height, settings.background ?? 'blur');
+    drawBackdrop(ctx, frameSource, vw, vh, width, height, settings.background ?? 'blur', settings.backgroundColor);
   }
 
   // Composition: shrink the screen-recording frame into the scene with padding,
-  // rounded corners and a drop shadow (Capify/Screen-Studio look).
+  // rounded corners and a drop shadow (studio-grade look).
   const padFrac = Math.min(0.18, Math.max(0, settings.videoPadding ?? 0));
   const radiusFrac = Math.min(0.09, Math.max(0, settings.cornerRadius ?? 0));
   const shadowStrength = Math.min(1, Math.max(0, settings.shadow ?? 0));
@@ -518,8 +885,20 @@ async function drawFrame(
       ctx.globalAlpha = 0.35 + transitionProgress * 0.65;
     } else if (transition.kind === 'blur') {
       ctx.filter = `blur(${Math.round((1 - transitionProgress) * 16)}px)`;
+    } else if (transition.kind === 'wipe') {
+      // Left-to-right reveal of the incoming clip (reveal over the backdrop)
+      ctx.beginPath();
+      ctx.rect(0, 0, Math.max(1, Math.round(width * transitionProgress)), height);
+      ctx.clip();
     }
   }
+  // Per-clip colour filter (CapCut Filters/Adjust) — composes with any
+  // transition blur set above. Backdrop stays unfiltered by design.
+  const clipFilter = composeClipFilter(activeClip);
+  if (clipFilter !== 'none') {
+    ctx.filter = !ctx.filter || ctx.filter === 'none' ? clipFilter : `${ctx.filter} ${clipFilter}`;
+  }
+
   // Composed frame: rounded clip + drop shadow over the backdrop
   if (cornerR > 0 || shadowStrength > 0 || padFrac > 0) {
     ctx.save();
@@ -534,9 +913,7 @@ async function drawFrame(
       ctx.shadowBlur = 0;
       ctx.shadowOffsetY = 0;
     }
-    roundRectPath(ctx, frameX, frameY, frameW, frameH, cornerR);
-    ctx.clip();
-    ctx.drawImage(video, frameX, frameY, frameW, frameH);
+    drawRegion(ctx, frameSource, frameCrop.sx, frameCrop.sy, frameCrop.sw, frameCrop.sh, frameX, frameY, frameW, frameH, cornerR);
     ctx.restore();
     if (cornerR > 0) {
       ctx.save();
@@ -547,7 +924,7 @@ async function drawFrame(
       ctx.restore();
     }
   } else {
-    ctx.drawImage(video, frameX, frameY, frameW, frameH);
+    drawRegion(ctx, frameSource, frameCrop.sx, frameCrop.sy, frameCrop.sw, frameCrop.sh, frameX, frameY, frameW, frameH, 0);
   }
   ctx.restore();
   ctx.filter = 'none';
@@ -590,11 +967,20 @@ async function drawFrame(
 
       personCtx.clearRect(0, 0, width, height);
       personCtx.save();
-      personCtx.drawImage(video, frameX, frameY, frameW, frameH);
+      if (clipFilter !== 'none') personCtx.filter = clipFilter;
+      drawRegion(personCtx, frameSource, frameCrop.sx, frameCrop.sy, frameCrop.sw, frameCrop.sh, frameX, frameY, frameW, frameH, cornerR);
+      personCtx.filter = 'none';
       personCtx.globalCompositeOperation = 'destination-in';
       personCtx.imageSmoothingEnabled = true;
       personCtx.imageSmoothingQuality = 'high';
-      personCtx.drawImage(maskCanvas, frameX, frameY, frameW, frameH);
+      if (regionCrop || regionRot || regionFlipH || regionFlipV) {
+        // Map the crop window into mask space so person and frame stay aligned
+        const ms = maskCanvas.width / vw;
+        const mh = maskCanvas.height / vh;
+        drawRegion(personCtx, maskCanvas, frameCrop.sx * ms, frameCrop.sy * mh, frameCrop.sw * ms, frameCrop.sh * mh, frameX, frameY, frameW, frameH, 0);
+      } else {
+        personCtx.drawImage(maskCanvas, frameX, frameY, frameW, frameH);
+      }
       personCtx.restore();
 
       ctx.drawImage(personCanvas, 0, 0);
@@ -603,6 +989,16 @@ async function drawFrame(
         'Green-screen export could not isolate the person in this browser — neither the remote model nor the bundled offline engine produced a mask. Try Chrome/Edge, or disable green screen.',
       );
     }
+  }
+
+  // ── Picture-in-picture (above video+person, below stickers & captions) ──
+  if (project.pip?.length) {
+    await drawPipClips(ctx, project.pip, t, width, height);
+  }
+
+  // ── Overlays (stickers / GIFs / shapes) — above pip, below captions ──
+  if (project.overlays?.length) {
+    await drawOverlays(ctx, project.overlays, t, width, height);
   }
 
   // ── Transition flash overlay ───────────────────────────────────────────────
@@ -623,10 +1019,28 @@ async function drawFrame(
       if (secondary) {
         drawCaptionSegment(ctx, secondary, t, { width, height, fontScale: 1.0, fontFamily, layer: 'secondary', timing: captionTiming });
       }
+      // Stack any extra translation layers above (layer3..layer5)
+      for (const layerId of LAYER_STACK) {
+        if (layerId === 'primary' || layerId === 'secondary') continue;
+        const extra = project.captions.find(
+          (s) =>
+            s.layer === layerId &&
+            t >= s.words[0]?.start - 0.1 &&
+            t <= (s.words[s.words.length - 1]?.end ?? 0) + 0.15,
+        );
+        if (extra) {
+          drawCaptionSegment(ctx, extra, t, { width, height, fontScale: 1.0, fontFamily, layer: layerId, timing: captionTiming });
+        }
+      }
     }
     if (primary && !settings.textBehindPerson) {
       drawCaptionSegment(ctx, primary, t, { width, height, fontScale: 1.0, fontFamily, layer: 'primary', timing: captionTiming });
     }
+  }
+
+  // ── Text templates (designed cards) ────────────────────────────────────────
+  if (project.textTemplate) {
+    drawTextTemplate(ctx, project.textTemplate, { width, height, time: t });
   }
 
   // ── Watermark ──────────────────────────────────────────────────────────────
