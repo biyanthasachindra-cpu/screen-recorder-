@@ -1,5 +1,7 @@
 // Shared project / timeline / caption types for FrameCast Studio Web
 
+import type { AspectId } from './lib/frame/aspect';
+
 export interface CaptionWord {
   id: string;
   text: string;
@@ -84,6 +86,22 @@ export interface ClipAdjust {
   tint: number;
 }
 
+export type MaskShape = 'none' | 'circle' | 'ellipse' | 'rounded' | 'triangle' | 'hexagon' | 'star' | 'heart';
+
+export interface ClipMask {
+  shape: MaskShape;
+  feather: number; // 0..0.5 fraction of the mask box — soft edge
+  scale: number; // 0.2..1.5 fraction of the frame the mask covers
+  x: number; // 0..1 mask centre
+  y: number; // 0..1
+}
+
+export interface Stabilization {
+  strength: number; // 0..1 smoothing of the estimated transform
+  analyzeFrom: number; // source seconds covered by the motion track
+  analyzeTo: number;
+}
+
 export interface VideoClip {
   id: string;
   name: string;
@@ -105,6 +123,41 @@ export interface VideoClip {
   chromaKey?: ChromaKeySettings | null; // key out a solid colour backdrop (green/blue screen)
   hsl?: ClipHsl | null; // per-colour-range hue/saturation/luminance grading
   curves?: ClipCurves | null; // master + per-channel tonal curves
+  reframeFocus?: number; // 0..1 horizontal focus when the output aspect is narrower (auto reframe)
+  mask?: ClipMask | null; // shape mask (preview + export use the same path)
+  stabilize?: Stabilization | null; // motion track metadata (knots live in the runtime cache)
+}
+
+export type VoiceEffectId = 'none' | 'deep' | 'chipmunk' | 'robot' | 'echo' | 'phone' | 'radio' | 'whisper' | 'villain' | 'cave';
+
+export interface AudioEffects {
+  voice: VoiceEffectId; // applied to clip audio in preview cue playback + export mix
+  denoise: number; // 0..1 high-pass + noise-gate strength for the program audio
+  denoiseLowCut: number; // Hz, 40..300
+  denoiseGateDb: number; // -60..-10 dBFS threshold
+}
+
+export interface TemplateSlot {
+  id: string; // 'headline' | 'subhead' | 'accent' | 'badge' | 'cta'
+  label: string;
+  text: string; // what the slot displays
+  start: number;
+  end: number;
+  x: number; // 0..1
+  y: number;
+  scale: number; // fraction of the smaller side
+  styleId: string; // caption style id from lib/captions/styles.ts
+  color: string;
+  uppercase: boolean;
+  letterSpacing: number;
+  align: 'left' | 'center' | 'right';
+  backdrop: boolean;
+}
+
+export interface TextTemplate {
+  id: string; // template id (see lib/text/templates.ts)
+  name: string;
+  slots: TemplateSlot[];
 }
 
 export interface HslRangeAdjust {
@@ -227,7 +280,18 @@ export interface Project {
   audioClip?: ImportedAudioClip | null; // imported audio (PCM kept in a runtime cache)
   overlays: TimedOverlay[]; // stickers / GIFs / shapes on their own timed layer
   pip: PipClip[]; // picture-in-picture clips on their own timed layer
+  textTemplate?: TextTemplate | null; // designed title/caption template cards
+  audioEffects?: AudioEffects; // voice effects + denoise (preview + export)
 }
+
+export type BeatId = 'kick' | 'snare' | 'hat';
+
+export interface BeatPoint {
+  t: number; // timeline seconds
+  strength: number; // 0..1
+  kind: BeatId;
+}
+
 
 export type StudioStep = 'record' | 'edit' | 'captions' | 'export' | 'models';
 
@@ -249,6 +313,8 @@ export interface ExportSettings {
   videoPadding: number;   // 0..0.18 fraction shrunk from the frame edges
   cornerRadius: number;   // 0..0.09 fraction of the content width
   shadow: number;         // 0..1 strength of the drop shadow under the frame
+  aspect: AspectId;       // output aspect ratio (composition geometry)
+  motionBlur: number;     // 0..1 — shutter-blur strength on fast motion
 }
 
 export interface AppSettings {

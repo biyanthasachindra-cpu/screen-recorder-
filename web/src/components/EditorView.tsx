@@ -43,6 +43,13 @@ import {
   Search,
   Diamond,
   MonitorPlay,
+  Circle,
+  Waves,
+  Activity,
+  Type,
+  AudioWaveform,
+  Drum,
+  LayoutTemplate,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
@@ -65,7 +72,19 @@ import { captionWords, captionModelLabel, speechZoomCount, clickZoomCount, lowCo
 import { GEMINI_VOICES, synthesizeVoiceover, cacheVoiceover, getCachedVoiceover, dropCachedVoiceover } from '../lib/audio/tts';
 import { decodeAudioFile, cacheAudioClip, getCachedAudioClip, dropCachedAudioClip } from '../lib/audio/import';
 import { uid } from '../lib/captions/srt';
-import type { FrameCapture, TransitionKind } from '../types';
+import type { AudioEffects, ClipMask, FrameCapture, MaskShape, TemplateSlot, TransitionKind, VoiceEffectId, BeatPoint } from '../types';
+import { ASPECTS, aspectRatio, coverRegion } from '../lib/frame/aspect';
+import { MASK_SHAPES } from '../lib/fx/mask';
+import { motionAt, stabilizationScale } from '../lib/fx/stabilize';
+import { getMotionKnots, setMotionKnots, clearMotionKnots, setAudioProcessing, clearAudioProcessing, getAudioProcessing } from '../lib/audio/runtime';
+import { analyzeMotion } from '../lib/fx/motionTrack';
+import { analyzeReframe } from '../lib/fx/autoReframe';
+import { VOICE_EFFECTS, processClipAudio } from '../lib/audio/effects';
+import { detectBeats } from '../lib/audio/beat';
+import { autoCutToBeats, DEFAULT_BEAT_CUT } from '../lib/timeline/beatCut';
+import { TEMPLATE_LIBRARY, createTemplate, defaultSlotText } from '../lib/text/templates';
+import { setClipMask, setClipStabilization, setReframeFocus, setReframeFocusMap, setTextTemplate, updateTemplateSlot, setAudioEffects } from '../lib/timeline/project';
+import { drawTextTemplate } from '../lib/text/renderTemplate';
 
 const SPEED_CURVES: { id: import('../types').SpeedCurveId; label: string }[] = [
   { id: 'none', label: 'None' },
@@ -522,6 +541,46 @@ export default function EditorView() {
   }, [playing, project.clips, duration]);
 
   // Pause when component unmounts
+  // Processed program audio (denoise + voice effect) drives preview playback
+  // when prepared; the <video> element is muted so we don't double-play.
+  const programAudioRef = useRef<AudioBufferSourceNode | null>(null);
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    const buf = project.audioEffects && (project.audioEffects.denoise > 0.001 || (project.audioEffects.voice ?? 'none') !== 'none')
+      ? getAudioProcessing('program')
+      : null;
+    v.muted = Boolean(buf);
+    return () => {
+      v.muted = false;
+    };
+  }, [project.audioEffects, project.sourceUrl]);
+
+  useEffect(() => {
+    const buf = getAudioProcessing('program');
+    if (!buf) return;
+    const stop = () => {
+      try { programAudioRef.current?.stop(); } catch { /* already stopped */ }
+      programAudioRef.current = null;
+    };
+    if (!playing) {
+      stop();
+      return;
+    }
+    const ctx = getSharedAudioContext();
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    const offset = Math.min(buf.duration - 0.01, Math.max(0, tRef.current));
+    try {
+      src.start(ctx.currentTime + 0.03, Math.max(0, offset));
+      programAudioRef.current = src;
+    } catch {
+      /* failed to start — video stays muted for this pass */
+    }
+    return stop;
+  }, [playing]);
+
   useEffect(() => () => videoRef.current?.pause(), []);
 
   // ── Zoom sample for preview transform ─────────────────────────────────────
@@ -544,7 +603,21 @@ export default function EditorView() {
     }
   }, [activeTransition, transitionProgress]);
 
-  // Region layout for crop / rotate / flip (mirrors the export pipeline's math)
+  // ── Output geometry: the stage is an aspect box (16:9 → 9:16 changes it) ──
+  const outAspect = useMemo(() => aspectRatio(exportSettings.aspect), [exportSettings.aspect]);
+  const frameBox = useMemo(() => {
+    const availW = Math.max(80, stageSize.w);
+    const availH = Math.max(80, stageSize.h);
+    let w = availW;
+    let h = w / outAspect;
+    if (h > availH) {
+      h = availH;
+      w = h * outAspect;
+    }
+    return { w: Math.round(w), h: Math.round(h), left: Math.round((stageSize.w - w) / 2), top: Math.round((stageSize.h - h) / 2) };
+  }, [stageSize, outAspect]);
+
+  // Region layout for crop / rotate / flip / reframe / mask (mirrors export)
   const region = useMemo(() => {
     const clip = activeClip;
     if (!clip) return null;
@@ -552,33 +625,59 @@ export default function EditorView() {
     const crop = clip.crop ?? null;
     const flipH = Boolean(clip.flipH);
     const flipV = Boolean(clip.flipV);
-    if (!crop && !rot && !flipH && !flipV) return null;
+    const mask = clip.mask ?? null;
+    const focus = clip.reframeFocus ?? 0.5;
     const srcW = srcSize?.w ?? 1920;
     const srcH = srcSize?.h ?? 1080;
     const rsw = crop ? Math.max(2, crop.width * srcW) : srcW;
     const rsh = crop ? Math.max(2, crop.height * srcH) : srcH;
-    const regionAspect = rsw / rsh;
+    // Auto reframe: visible window follows the subject when the output is
+    // narrower than the source.
+    const cover = coverRegion(rsw, rsh, outAspect, focus);
+    const winW = cover.width * rsw;
+    const winH = cover.height * rsh;
+    const winX = cover.x * rsw;
+    const winY = cover.y * rsh;
+    const regionAspect = winW / winH;
     const sideways = rot % 180 !== 0;
-    const boxW = sideways ? stageSize.h : stageSize.w;
-    const boxH = sideways ? stageSize.w : stageSize.h;
-    let destW = boxW;
+    const boxW = frameBox.w;
+    const boxH = frameBox.h;
+    let destW = sideways ? boxH : boxW;
     let destH = destW / regionAspect;
-    if (destH < boxH) {
-      destH = boxH;
+    if (destH > (sideways ? boxW : boxH)) {
+      destH = sideways ? boxW : boxH;
       destW = destH * regionAspect;
     }
+    const needsRegion =
+      Boolean(crop) || Boolean(mask) || rot !== 0 || flipH || flipV || Math.abs(focus - 0.5) > 0.001 || outAspect !== srcW / srcH;
     return {
-      rot, flipH, flipV,
+      rot, flipH, flipV, mask,
       innerW: boxW,
       innerH: boxH,
-      innerLeft: (stageSize.w - boxW) / 2,
-      innerTop: (stageSize.h - boxH) / 2,
-      videoW: destW,
-      videoH: destH,
-      videoLeft: (boxW - destW) / 2,
-      videoTop: (boxH - destH) / 2,
+      innerLeft: 0,
+      innerTop: 0,
+      // The <video> is laid out at the scaled *full* source size and shifted so
+      // the reframe window sits in the middle of the stage.
+      videoW: (destW * srcW) / winW,
+      videoH: (destH * srcH) / winH,
+      videoLeft: (boxW - destW) / 2 - (winX / srcW) * ((destW * srcW) / winW),
+      videoTop: (boxH - destH) / 2 - (winY / srcH) * ((destH * srcH) / winH),
+      needsRegion,
+      maskScale: Math.min(boxW, boxH),
+      stabZoom: (() => {
+        const knots = clip.stabilize ? getMotionKnots(clip.id) : null;
+        if (!knots || !knots.length) return 1;
+        const k = motionAt(knots, t);
+        return stabilizationScale(k, srcW / 8, srcH / 8, boxW, boxH);
+      })(),
+      stabShift: (() => {
+        const knots = clip.stabilize ? getMotionKnots(clip.id) : null;
+        if (!knots || !knots.length) return { x: 0, y: 0 };
+        const k = motionAt(knots, t);
+        return { x: (k.dx / Math.max(1, srcW)) * boxW * 0.5, y: (k.dy / Math.max(1, srcH)) * boxH * 0.5 };
+      })(),
     };
-  }, [activeClip, srcSize, stageSize]);
+  }, [activeClip, srcSize, stageSize, outAspect, frameBox, t]);
 
   const clipFilterStr = useMemo(() => composeClipFilter(activeClip), [activeClip]);
   const gradeNeeded = useMemo(() => hasColorGrade(activeClip), [activeClip]);
@@ -650,7 +749,7 @@ export default function EditorView() {
   }, [gradeNeeded, playing, activeClip?.id, clipFilterStr]);
 
   // ── Overlays (stickers/GIFs/shapes): preview canvas + drag handling ───────
-  const hasOverlays = project.overlays.length > 0 || (project.pip ?? []).length > 0;
+  const hasOverlays = project.overlays.length > 0 || (project.pip ?? []).length > 0 || Boolean(project.textTemplate);
   useEffect(() => {
     if (!hasOverlays) return;
     let raf = 0;
@@ -661,8 +760,9 @@ export default function EditorView() {
       const canvas = overlayCanvasRef.current;
       const stage = stageRef.current;
       if (!canvas || !stage) return;
-      const w = stage.clientWidth;
-      const h = stage.clientHeight;
+      // The canvas spans the *output frame* (aspect box), not the whole pane.
+      const w = frameBox.w;
+      const h = frameBox.h;
       if (!w || !h) return;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const pw = Math.round(w * dpr);
@@ -706,6 +806,9 @@ export default function EditorView() {
           drawPipSampled(ctx, v, v.videoWidth || 1280, v.videoHeight || 720, pip, tt, w, h, { selectedId: selectedPipId, highlight: true });
         }
       }
+      if (project.textTemplate) {
+        drawTextTemplate(ctx, project.textTemplate, { width: w, height: h, time: tt });
+      }
       void drawOverlays(ctx, project.overlays, tt, w, h, { selectedId: selectedOverlayId, highlight: true }).finally(() => {
         ctx.restore();
         busy = false;
@@ -714,7 +817,7 @@ export default function EditorView() {
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasOverlays, project.overlays, project.pip, selectedOverlayId, selectedPipId, playing]);
+  }, [hasOverlays, project.overlays, project.pip, project.textTemplate, selectedOverlayId, selectedPipId, playing, frameBox]);
 
   useEffect(() => {
     for (const pip of project.pip ?? []) {
@@ -730,6 +833,150 @@ export default function EditorView() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing]);
+
+  // ── Batch 13 state: masks, stabilisation, templates, audio fx, beats ──────
+  const [stabBusy, setStabBusy] = useState(false);
+  const [reframeBusy, setReframeBusy] = useState(false);
+  const [fxBusy, setFxBusy] = useState(false);
+  const [beatBusy, setBeatBusy] = useState(false);
+  const [beats, setBeats] = useState<BeatPoint[]>([]);
+  const [beatSensitivity, setBeatSensitivity] = useState(0.5);
+  const [beatEvery, setBeatEvery] = useState(2);
+  const [templateId, setTemplateId] = useState<string>(TEMPLATE_LIBRARY[0]?.id ?? 'bold-hook');
+
+  const applyMask = (shape: MaskShape) => {
+    if (!selectedClipId) return;
+    mutateProject((p) =>
+      setClipMask(p, selectedClipId, shape === 'none' ? null : { shape, feather: 0.06, scale: 0.82, x: 0.5, y: 0.5 }),
+    );
+  };
+
+  const patchMask = (patch: Partial<ClipMask>) => {
+    if (!selectedClipId) return;
+    const current = project.clips.find((c) => c.id === selectedClipId)?.mask;
+    if (!current) return;
+    mutateProject((p) => setClipMask(p, selectedClipId, { ...current, ...patch }), false);
+  };
+
+  const runStabilize = async () => {
+    const clip = project.clips.find((c) => c.id === selectedClipId);
+    const video = videoRef.current;
+    if (!clip || !video) { toast('warn', 'Select a clip first'); return; }
+    setStabBusy(true);
+    try {
+      const knots = await analyzeMotion(video, clip.sourceStart, clip.sourceEnd);
+      if (!knots.length) { toast('warn', 'Not enough motion detail to stabilise this clip'); return; }
+      setMotionKnots(clip.id, knots);
+      mutateProject((p) => setClipStabilization(p, clip.id, { strength: 1, analyzeFrom: clip.sourceStart, analyzeTo: clip.sourceEnd }));
+      toast('success', `Stabilised ${knots.length} motion knots — preview and export now match`);
+    } catch (e) {
+      toast('error', e instanceof Error ? e.message : 'Stabilisation failed');
+    } finally {
+      setStabBusy(false);
+    }
+  };
+
+  const clearStabilize = () => {
+    if (!selectedClipId) return;
+    clearMotionKnots(selectedClipId);
+    mutateProject((p) => setClipStabilization(p, selectedClipId, null));
+  };
+
+  const runAutoReframe = async () => {
+    const video = videoRef.current;
+    if (!video || !project.clips.length) { toast('warn', 'Nothing to analyse yet'); return; }
+    setReframeBusy(true);
+    try {
+      const res = await analyzeReframe(video, project.clips);
+      mutateProject((p) => setReframeFocusMap(p, res.perClip));
+      toast(res.usedMask ? 'success' : 'warn', res.usedMask
+        ? 'Reframe track built — the crop now follows your subject'
+        : 'Segmenter unavailable — framing centred on each clip instead');
+    } catch (e) {
+      toast('error', e instanceof Error ? e.message : 'Auto reframe failed');
+    } finally {
+      setReframeBusy(false);
+    }
+  };
+
+  const nudgeFocus = (delta: number) => {
+    if (!activeClip) return;
+    const cur = activeClip.reframeFocus ?? 0.5;
+    mutateProject((p) => setReframeFocus(p, activeClip.id, cur + delta), false);
+  };
+
+  const prepareAudioFx = async () => {
+    if (!videoRef.current) { toast('warn', 'Load a recording first'); return; }
+    setFxBusy(true);
+    try {
+      const ctx = getSharedAudioContext();
+      const res = await fetch(project.sourceUrl ?? '');
+      const arr = await res.arrayBuffer();
+      const buf = await ctx.decodeAudioData(arr);
+      const channels = Math.min(2, buf.numberOfChannels);
+      const interleaved = new Float32Array(buf.length * channels);
+      for (let ch = 0; ch < channels; ch++) {
+        const data = buf.getChannelData(ch);
+        for (let i = 0; i < buf.length; i++) interleaved[i * channels + ch] = data[i];
+      }
+      const { pcm } = processClipAudio(interleaved, project.audioEffects, buf.sampleRate, channels);
+      const out = ctx.createBuffer(channels, Math.floor(pcm.length / channels), buf.sampleRate);
+      for (let ch = 0; ch < channels; ch++) {
+        const target = out.getChannelData(ch);
+        for (let i = 0, p = ch; i < target.length; i++, p += channels) target[i] = pcm[p] ?? 0;
+      }
+      setAudioProcessing('program', out);
+      toast('success', 'Processed audio prepared — preview playback and export use it');
+    } catch (e) {
+      toast('error', e instanceof Error ? e.message : 'Could not process the audio');
+    } finally {
+      setFxBusy(false);
+    }
+  };
+
+  const runBeatDetect = async () => {
+    setBeatBusy(true);
+    try {
+      const ctx = getSharedAudioContext();
+      const res = await fetch(project.sourceUrl ?? '');
+      const buf = await ctx.decodeAudioData(await res.arrayBuffer());
+      const mono = buf.getChannelData(0);
+      const found = detectBeats(mono, buf.sampleRate, { sensitivity: beatSensitivity });
+      setBeats(found);
+      toast(found.length ? 'success' : 'warn', found.length ? `${found.length} beats found` : 'No clear beat found — try more sensitivity');
+    } catch (e) {
+      toast('error', e instanceof Error ? e.message : 'Beat detection failed');
+    } finally {
+      setBeatBusy(false);
+    }
+  };
+
+  const applyBeatCut = () => {
+    if (!beats.length) { toast('warn', 'Detect beats first'); return; }
+    const res = autoCutToBeats(project, beats, { ...DEFAULT_BEAT_CUT, everyBeats: beatEvery });
+    if (!res.cuts) { toast('warn', 'No new cut points — try a tighter beat interval'); return; }
+    mutateProject(() => res.project);
+    toast('success', `Cut to the beat — ${res.cuts} new cuts${res.bpm ? ` · ~${Math.round(res.bpm)} BPM` : ''}`);
+  };
+
+  const addTemplate = () => {
+    const duration = project.duration || 5;
+    const tpl = createTemplate(templateId, duration);
+    if (!tpl) return;
+    // Anchor the template at the playhead, keeping relative slot offsets.
+    const shift = Math.max(0, Math.min(Math.max(0.1, duration - 0.5), tRef.current));
+    mutateProject((p) =>
+      setTextTemplate(p, {
+        ...tpl,
+        slots: tpl.slots.map((s) => ({ ...s, start: s.start + shift, end: Math.min(duration, s.end + shift) })),
+      }),
+    );
+    toast('success', `Added “${tpl.name}” at the playhead`);
+  };
+
+  const patchSlotText = (slotId: string, text: string) => {
+    mutateProject((p) => updateTemplateSlot(p, slotId, { text }), false);
+  };
 
   const stageFraction = (e: React.PointerEvent) => {
     const rect = stageRef.current!.getBoundingClientRect();
@@ -1063,39 +1310,63 @@ export default function EditorView() {
     <div className="editor-layout">
       {/* ── Preview ── */}
       <div className="editor-preview-pane" ref={stageRef}>
-        <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', transform: wrapperTransform, clipPath: wrapperClipPath, transition: playing ? 'none' : 'transform 0.35s ease' }}>
-          {region ? (
-            <div style={{ position: 'absolute', left: region.innerLeft, top: region.innerTop, width: region.innerW, height: region.innerH, transform: region.rot ? `rotate(${region.rot}deg)` : undefined, transformOrigin: 'center' }}>
-              <video
-                ref={videoRef}
-                src={project.sourceUrl}
-                playsInline
-                onEnded={() => setPlaying(false)}
-                onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
-                style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', filter: clipFilterStr }}
-              />
-              {gradeNeeded && <canvas ref={gradeCanvasRef} style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
+        {/* Output aspect box — the export renders exactly this rectangle. */}
+        <div
+          style={{
+            position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h,
+            overflow: 'hidden', background: '#000', transform: wrapperTransform, clipPath: wrapperClipPath,
+            transition: playing ? 'none' : 'transform 0.35s ease',
+            borderRadius: exportSettings.cornerRadius > 0 ? Math.max(2, Math.min(frameBox.w, frameBox.h) * exportSettings.cornerRadius) : 0,
+          }}
+        >
+          <div
+            style={{
+              position: 'absolute', inset: 0,
+              clipPath: maskClipPath(region?.mask, frameBox),
+            }}
+          >
+            <div
+              style={{
+                position: 'absolute', inset: 0,
+                transform: region && (region.stabZoom !== 1 || region.stabShift.x || region.stabShift.y)
+                  ? `scale(${region.stabZoom}) translate(${region.stabShift.x / Math.max(1, frameBox.w) * 100}%, ${region.stabShift.y / Math.max(1, frameBox.h) * 100}%)`
+                  : undefined,
+              }}
+            >
+              {region?.needsRegion ? (
+                <div style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', transform: region.rot ? `rotate(${region.rot}deg)` : undefined, transformOrigin: 'center' }}>
+                  <video
+                    ref={videoRef}
+                    src={project.sourceUrl}
+                    playsInline
+                    onEnded={() => setPlaying(false)}
+                    onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
+                    style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', filter: clipFilterStr }}
+                  />
+                  {gradeNeeded && <canvas ref={gradeCanvasRef} style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
+                </div>
+              ) : (
+                <video
+                  ref={videoRef}
+                  src={project.sourceUrl}
+                  playsInline
+                  onEnded={() => setPlaying(false)}
+                  onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
+                  style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000', filter: clipFilterStr }}
+                />
+              )}
+              {!region?.needsRegion && gradeNeeded && <canvas ref={gradeCanvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
             </div>
-          ) : (
-            <video
-              ref={videoRef}
-              src={project.sourceUrl}
-              playsInline
-              onEnded={() => setPlaying(false)}
-              onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
-              style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000', filter: clipFilterStr }}
-            />
-          )}
-          {!region && gradeNeeded && <canvas ref={gradeCanvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
+          </div>
         </div>
-        {hasOverlays && (
+        {(hasOverlays || project.textTemplate) && (
           <canvas
             ref={overlayCanvasRef}
             onPointerDown={onOverlayPointerDown}
             onPointerMove={onOverlayPointerMove}
             onPointerUp={onOverlayPointerUp}
             onPointerCancel={onOverlayPointerUp}
-            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', zIndex: 3, touchAction: 'none', cursor: selectedOverlayId ? 'move' : 'default' }}
+            style={{ position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h, zIndex: 3, touchAction: 'none', cursor: selectedOverlayId ? 'move' : 'default' }}
             aria-label="Timed overlays — drag to reposition"
           />
         )}
@@ -1715,6 +1986,116 @@ export default function EditorView() {
           )}
         </div>
 
+        {/* Text templates — designed cards */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><LayoutTemplate size={12} /> Text templates</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6, marginBottom: 6 }}>
+            {TEMPLATE_LIBRARY.map((tpl) => (
+              <button
+                key={tpl.id}
+                className={`btn btn-sm ${templateId === tpl.id ? 'btn-gold' : 'btn-ghost'}`}
+                style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, padding: '6px 8px', textAlign: 'left' }}
+                onClick={() => setTemplateId(tpl.id)}
+                title={tpl.hint}
+              >
+                <span style={{ fontWeight: 800, fontSize: 10 }}>{tpl.name}</span>
+                <span className="dim" style={{ fontSize: 8.5, lineHeight: 1.25 }}>{tpl.preview.headline}</span>
+              </button>
+            ))}
+          </div>
+          <button className="btn btn-sm btn-gold btn-block" onClick={addTemplate}>
+            <LayoutTemplate size={11} /> Add “{TEMPLATE_LIBRARY.find((t) => t.id === templateId)?.name}” at playhead
+          </button>
+          {project.textTemplate && (
+            <div style={{ marginTop: 8, border: '1px solid var(--gold-border)', borderRadius: 8, padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {project.textTemplate.slots.map((slot) => (
+                <div key={slot.id}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span className="dim" style={{ fontSize: 9 }}>{slot.label}</span>
+                    <span className="seg-time">{slot.start.toFixed(1)}–{slot.end.toFixed(1)}s</span>
+                  </div>
+                  <input
+                    value={slot.text}
+                    onChange={(e) => patchSlotText(slot.id, e.target.value)}
+                    style={{ width: '100%', fontSize: 10.5, padding: '3px 5px', borderRadius: 4, border: '1px solid var(--border-strong)', background: 'var(--panel)', color: 'var(--text)' }}
+                    aria-label={`${slot.label} text`}
+                  />
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginTop: 3 }}>
+                    <input type="number" step={0.1} value={slot.start.toFixed(1)} aria-label={`${slot.label} start`}
+                      onChange={(e) => mutateProject((pr) => updateTemplateSlot(pr, slot.id, { start: Number(e.target.value) }), false)}
+                      style={{ fontSize: 9.5, padding: '2px 4px', borderRadius: 4, border: '1px solid var(--border)', background: 'var(--panel)', color: 'var(--text)' }} />
+                    <input type="number" step={0.1} value={slot.end.toFixed(1)} aria-label={`${slot.label} end`}
+                      onChange={(e) => mutateProject((pr) => updateTemplateSlot(pr, slot.id, { end: Number(e.target.value) }), false)}
+                      style={{ fontSize: 9.5, padding: '2px 4px', borderRadius: 4, border: '1px solid var(--border)', background: 'var(--panel)', color: 'var(--text)' }} />
+                  </div>
+                </div>
+              ))}
+              <button className="btn btn-sm btn-ghost" onClick={() => { mutateProject((pr) => setTextTemplate(pr, null)); toast('info', 'Template removed'); }}>
+                Remove template
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Audio effects + denoise */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><AudioWaveform size={12} /> Voice effects & denoise</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 4, marginBottom: 6 }}>
+            {VOICE_EFFECTS.map((v) => {
+              const active = (project.audioEffects?.voice ?? 'none') === v.id;
+              return (
+                <button key={v.id} className={`btn btn-sm ${active ? 'btn-gold' : 'btn-ghost'}`} style={{ fontSize: 9.5 }} title={v.hint}
+                  onClick={() => mutateProject((pr) => setAudioEffects(pr, { voice: v.id as VoiceEffectId }))}>
+                  {v.label}
+                </button>
+              );
+            })}
+          </div>
+          {([
+            { k: 'denoise' as const, label: 'Denoise', min: 0, max: 1, step: 0.01, fmt: (v: number) => `${Math.round(v * 100)}%` },
+            { k: 'denoiseLowCut' as const, label: 'Low cut', min: 40, max: 300, step: 5, fmt: (v: number) => `${Math.round(v)} Hz` },
+            { k: 'denoiseGateDb' as const, label: 'Gate', min: -60, max: -10, step: 1, fmt: (v: number) => `${Math.round(v)} dB` },
+          ]).map(({ k, label, min, max, step, fmt }) => {
+            const val = Number(project.audioEffects?.[k] ?? (k === 'denoise' ? 0 : k === 'denoiseLowCut' ? 90 : -38));
+            return (
+              <div key={k} style={{ display: 'grid', gridTemplateColumns: '46px 1fr 48px', gap: 8, alignItems: 'center', marginTop: 3 }}>
+                <span className="dim" style={{ fontSize: 9.5 }}>{label}</span>
+                <input type="range" min={min} max={max} step={step} value={val} aria-label={label}
+                  onChange={(e) => mutateProject((pr) => setAudioEffects(pr, { [k]: Number(e.target.value) } as Partial<AudioEffects>), false)} />
+                <span style={{ fontSize: 9, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{fmt(val)}</span>
+              </div>
+            );
+          })}
+          <button className="btn btn-sm btn-ghost btn-block" style={{ marginTop: 6 }} onClick={prepareAudioFx} disabled={fxBusy}>
+            {fxBusy ? 'Processing audio…' : getAudioProcessing('program') ? 'Re-process audio' : 'Prepare processed audio'}
+          </button>
+          <p className="faint" style={{ fontSize: 9, lineHeight: 1.4, marginTop: 4 }}>
+            Processing runs offline in your browser. “Prepare” builds the audio the preview and the export both use — no upload.
+          </p>
+        </div>
+
+        {/* Beat detection + auto cut */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Drum size={12} /> Cut to the beat</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '46px 1fr 40px', gap: 8, alignItems: 'center' }}>
+            <span className="dim" style={{ fontSize: 9.5 }}>Sensitivity</span>
+            <input type="range" min={0} max={1} step={0.05} value={beatSensitivity} aria-label="Beat sensitivity" onChange={(e) => setBeatSensitivity(Number(e.target.value))} />
+            <span style={{ fontSize: 9.5, textAlign: 'right' }}>{Math.round(beatSensitivity * 100)}%</span>
+          </div>
+          <div style={{ display: 'flex', gap: 4, marginTop: 6, alignItems: 'center' }}>
+            <span className="dim" style={{ fontSize: 9.5 }}>Every</span>
+            {[1, 2, 4].map((n) => (
+              <button key={n} className={`btn btn-sm ${beatEvery === n ? 'btn-gold' : 'btn-ghost'}`} onClick={() => setBeatEvery(n)}>{n} beat{n > 1 ? 's' : ''}</button>
+            ))}
+          </div>
+          <button className="btn btn-sm btn-ghost btn-block" style={{ marginTop: 6 }} onClick={runBeatDetect} disabled={beatBusy}>
+            <Activity size={11} /> {beatBusy ? 'Listening…' : beats.length ? `Re-detect (${beats.length} beats)` : 'Detect beats'}
+          </button>
+          <button className="btn btn-sm btn-gold btn-block" style={{ marginTop: 4 }} onClick={applyBeatCut} disabled={!beats.length}>
+            <Scissors size={11} /> Cut timeline to beats
+          </button>
+        </div>
+
         {/* PiP — picture-in-picture second video */}
         <div>
           <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><MonitorPlay size={12} /> PiP <span style={{ color: 'var(--text-faint)' }}>· picture-in-picture</span></div>
@@ -1882,6 +2263,111 @@ export default function EditorView() {
           )}
           <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>
             Uses your Gemini key (AI Models page) — nothing is proxied through us. The cue plays with the transport and is mixed into the MP4 export. Raw 24 kHz PCM decoded in-browser; voice data stays in memory. One cue per project for now; Sinhala script is supported as well as Gemini renders it.
+          </p>
+        </div>
+
+        {/* Output aspect + auto reframe */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Crop size={12} /> Frame & auto reframe</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
+            {ASPECTS.map((a) => (
+              <button
+                key={a.id}
+                className={`btn btn-sm ${exportSettings.aspect === a.id ? 'btn-gold' : 'btn-ghost'}`}
+                onClick={() => setExportSettings({ aspect: a.id })}
+                title={`${a.label} — ${a.note}`}
+              >
+                {a.label}
+              </button>
+            ))}
+          </div>
+          <p className="faint" style={{ fontSize: 9, lineHeight: 1.4, marginBottom: 6 }}>
+            Switching to 9:16, 1:1 or 4:5 crops the output to that shape. Use auto reframe so the crop follows your subject instead of the centre.
+          </p>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+            <button className="btn btn-sm btn-ghost" style={{ flex: 1 }} onClick={runAutoReframe} disabled={reframeBusy}>
+              <Wand2 size={11} /> {reframeBusy ? 'Analysing…' : 'Auto reframe subject'}
+            </button>
+            <button className="btn btn-sm btn-ghost" onClick={() => nudgeFocus(-0.05)} title="Move crop window left">◀</button>
+            <button className="btn btn-sm btn-ghost" onClick={() => nudgeFocus(0.05)} title="Move crop window right">▶</button>
+            <button
+              className="btn btn-sm btn-ghost"
+              onClick={() => activeClip && mutateProject((pr) => setReframeFocus(pr, activeClip.id, 0.5))}
+              title="Centre the crop window"
+            >
+              Centre
+            </button>
+          </div>
+        </div>
+
+        {/* Shape mask */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Circle size={12} /> Mask <span style={{ color: 'var(--text-faint)' }}>· shape crop</span></div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4, marginBottom: 6 }}>
+            {MASK_SHAPES.map((m) => {
+              const active = (selectedClip?.mask?.shape ?? 'none') === m.id;
+              return (
+                <button
+                  key={m.id}
+                  className={`btn btn-sm ${active ? 'btn-gold' : 'btn-ghost'}`}
+                  onClick={() => applyMask(m.id)}
+                  title={`Mask: ${m.label}`}
+                  style={{ fontSize: 9, padding: '4px 2px' }}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+          </div>
+          {selectedClip?.mask && selectedClip.mask.shape !== 'none' && (
+            <div style={{ display: 'grid', gridTemplateColumns: '44px 1fr 34px', gap: 8, alignItems: 'center' }}>
+              {([
+                { k: 'scale' as const, label: 'Size', min: 0.2, max: 1.5, step: 0.01 },
+                { k: 'feather' as const, label: 'Feather', min: 0, max: 0.5, step: 0.01 },
+                { k: 'x' as const, label: 'X', min: 0, max: 1, step: 0.01 },
+                { k: 'y' as const, label: 'Y', min: 0, max: 1, step: 0.01 },
+              ]).map(({ k, label, min, max, step }) => (
+                <div key={k} style={{ display: 'contents' }}>
+                  <span className="dim" style={{ fontSize: 9.5 }}>{label}</span>
+                  <input type="range" min={min} max={max} step={step} value={selectedClip.mask![k]} aria-label={`Mask ${label}`} onChange={(e) => patchMask({ [k]: Number(e.target.value) } as Partial<ClipMask>)} />
+                  <span style={{ fontSize: 9.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Number(selectedClip.mask![k]).toFixed(2)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Stabilisation */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Waves size={12} /> Stabilisation</div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <button className="btn btn-sm btn-ghost" style={{ flex: 1 }} onClick={runStabilize} disabled={stabBusy || !selectedClip}>
+              <Activity size={11} /> {stabBusy ? 'Analysing motion…' : selectedClip?.stabilize ? 'Re-analyse' : 'Stabilise clip'}
+            </button>
+            {selectedClip?.stabilize && (
+              <button className="btn btn-sm btn-ghost" onClick={clearStabilize} title="Remove stabilisation">
+                <Trash2 size={11} />
+              </button>
+            )}
+          </div>
+          {selectedClip?.stabilize && (
+            <div style={{ display: 'grid', gridTemplateColumns: '44px 1fr 34px', gap: 8, alignItems: 'center', marginTop: 6 }}>
+              <span className="dim" style={{ fontSize: 9.5 }}>Strength</span>
+              <input
+                type="range" min={0} max={1} step={0.05}
+                value={selectedClip.stabilize.strength}
+                aria-label="Stabilisation strength"
+                onChange={(e) => {
+                  const id = selectedClip.id;
+                  const v = Number(e.target.value);
+                  mutateProject((pr) => setClipStabilization(pr, id, { ...selectedClip.stabilize!, strength: v }), false);
+                }}
+              />
+              <span style={{ fontSize: 9.5, textAlign: 'right' }}>{Math.round((selectedClip.stabilize.strength ?? 1) * 100)}%</span>
+            </div>
+          )}
+          <p className="faint" style={{ fontSize: 9, lineHeight: 1.4, marginTop: 4 }}>
+            Estimates camera motion, then counters it with a small zoom so no borders show. Best on shake, not on deliberate pans.
           </p>
         </div>
 
@@ -2250,6 +2736,46 @@ export default function EditorView() {
       </div>
     </div>
   );
+}
+
+// CSS mask helpers for the preview — mirror lib/fx/mask.ts paths.
+function maskClipPath(mask: ClipMask | null | undefined, box: { w: number; h: number }): string | undefined {
+  if (!mask || mask.shape === 'none') return undefined;
+  const s = Math.min(box.w, box.h) * Math.max(0.05, mask.scale);
+  const cx = mask.x * 100;
+  const cy = mask.y * 100;
+  const sw = (s / Math.max(1, box.w)) * 100;
+  const sh = (s / Math.max(1, box.h)) * 100;
+  switch (mask.shape) {
+    case 'circle':
+    case 'ellipse':
+      return `ellipse(${sw / 2}% ${sh / 2}% at ${cx}% ${cy}%)`;
+    case 'rounded':
+      return `inset(${Math.max(0, cy - sh / 2)}% ${Math.max(0, 100 - cx - sw / 2)}% ${Math.max(0, 100 - cy - sh / 2)}% ${Math.max(0, cx - sw / 2)}% round ${Math.min(sw, sh) * 0.14}%)`;
+    case 'triangle':
+      return `polygon(${cx}% ${cy - sh / 2}%, ${cx + sw / 2}% ${cy + sh / 2}%, ${cx - sw / 2}% ${cy + sh / 2}%)`;
+    case 'hexagon': {
+      const pts: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 3;
+        pts.push(`${cx + Math.cos(a) * (sw / 2)}% ${cy + Math.sin(a) * (sh / 2)}%`);
+      }
+      return `polygon(${pts.join(', ')})`;
+    }
+    case 'star': {
+      const pts: string[] = [];
+      for (let i = 0; i < 10; i++) {
+        const r = i % 2 === 0 ? 1 : 0.42;
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        pts.push(`${cx + Math.cos(a) * (sw / 2) * r}% ${cy + Math.sin(a) * (sh / 2) * r}%`);
+      }
+      return `polygon(${pts.join(', ')})`;
+    }
+    case 'heart':
+      return `path("M ${cx} ${cy + sh * 0.45} C ${cx - sw * 0.68} ${cy - sh * 0.1}, ${cx - sw * 0.35} ${cy - sh * 0.6}, ${cx} ${cy - sh * 0.45} C ${cx + sw * 0.35} ${cy - sh * 0.6}, ${cx + sw * 0.68} ${cy - sh * 0.1}, ${cx} ${cy + sh * 0.45} Z")`;
+    default:
+      return undefined;
+  }
 }
 
 function KeyDiamond({ active, onToggle, label }: { active: boolean; onToggle: () => void; label: string }) {

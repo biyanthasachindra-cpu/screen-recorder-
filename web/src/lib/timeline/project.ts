@@ -1,7 +1,7 @@
 // Timeline project model operations: splitting, ripple delete, trimming,
 // clip insertion. All operations are pure functions over the project.
 
-import type { ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, PipClip, Project, SpeedCurveId, TimedOverlay, VideoClip, ZoomKeyframe } from '../../types';
+import type { AudioEffects, ClipMask, ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, PipClip, Project, SpeedCurveId, Stabilization, TemplateSlot, TextTemplate, TimedOverlay, VideoClip, ZoomKeyframe } from '../../types';
 import { upsertKeyframe, removeKeyframe, removePropertyKeyframes, type PropertyKeyframe } from './keyframes';
 import { defaultCurves, defaultHsl } from '../fx/colorGrade';
 import { uid } from '../captions/srt';
@@ -21,6 +21,8 @@ export function emptyProject(name = 'Untitled Project'): Project {
     assets: { frames: [] },
     overlays: [],
     pip: [],
+    textTemplate: null,
+    audioEffects: { voice: 'none', denoise: 0, denoiseLowCut: 90, denoiseGateDb: -38 },
   };
 }
 
@@ -515,6 +517,86 @@ function clamp(v: number, min: number, max: number) {
 
 
 // ── Overlays (stickers / GIFs / shapes) ─────────────────────────────────────
+
+// ── Output geometry: aspect ratio + auto-reframe focus ─────────────────────
+export function setReframeFocus(project: Project, clipId: string, focus: number): Project {
+  return {
+    ...project,
+    clips: project.clips.map((c) => (c.id === clipId ? { ...c, reframeFocus: clamp(focus, 0, 1) } : c)),
+  };
+}
+
+/** Bulk write of the per-frame focus track produced by the auto-reframe pass. */
+export function setReframeFocusMap(project: Project, focuses: Record<string, number>): Project {
+  return {
+    ...project,
+    clips: project.clips.map((c) =>
+      focuses[c.id] != null ? { ...c, reframeFocus: clamp(focuses[c.id], 0, 1) } : c,
+    ),
+  };
+}
+
+// ── Shape masks ────────────────────────────────────────────────────────────
+export function setClipMask(project: Project, clipId: string, mask: ClipMask | null): Project {
+  const next = mask
+    ? {
+        ...mask,
+        feather: clamp(mask.feather, 0, 0.5),
+        scale: clamp(mask.scale, 0.2, 1.5),
+        x: clamp(mask.x, 0, 1),
+        y: clamp(mask.y, 0, 1),
+      }
+    : null;
+  return { ...project, clips: project.clips.map((c) => (c.id === clipId ? { ...c, mask: next } : c)) };
+}
+
+// ── Stabilisation ──────────────────────────────────────────────────────────
+export function setClipStabilization(project: Project, clipId: string, stab: Stabilization | null): Project {
+  const next = stab ? { ...stab, strength: clamp(stab.strength, 0, 1) } : null;
+  return { ...project, clips: project.clips.map((c) => (c.id === clipId ? { ...c, stabilize: next } : c)) };
+}
+
+// ── Text templates ─────────────────────────────────────────────────────────
+export function setTextTemplate(project: Project, template: TextTemplate | null): Project {
+  return { ...project, textTemplate: template };
+}
+
+export function updateTemplateSlot(project: Project, slotId: string, patch: Partial<TemplateSlot>): Project {
+  if (!project.textTemplate) return project;
+  return {
+    ...project,
+    textTemplate: {
+      ...project.textTemplate,
+      slots: project.textTemplate.slots.map((s) => {
+        if (s.id !== slotId) return s;
+        const merged = { ...s, ...patch };
+        return {
+          ...merged,
+          start: clamp(merged.start, 0, 600),
+          end: clamp(merged.end, merged.start + 0.1, 600),
+          x: clamp(merged.x, 0, 1),
+          y: clamp(merged.y, 0, 1),
+          scale: clamp(merged.scale, 0.05, 1.2),
+        };
+      }),
+    },
+  };
+}
+
+// ── Audio effects (voice + denoise) ────────────────────────────────────────
+export function setAudioEffects(project: Project, patch: Partial<AudioEffects>): Project {
+  const base: AudioEffects = project.audioEffects ?? { voice: 'none', denoise: 0, denoiseLowCut: 90, denoiseGateDb: -38 };
+  return {
+    ...project,
+    audioEffects: {
+      ...base,
+      ...patch,
+      denoise: clamp(patch.denoise ?? base.denoise, 0, 1),
+      denoiseLowCut: clamp(patch.denoiseLowCut ?? base.denoiseLowCut, 40, 300),
+      denoiseGateDb: clamp(patch.denoiseGateDb ?? base.denoiseGateDb, -60, -10),
+    },
+  };
+}
 
 export function addOverlay(project: Project, overlay: Omit<TimedOverlay, 'id'> & { id?: string }): Project {
   const item: TimedOverlay = {

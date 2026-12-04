@@ -74,6 +74,8 @@ const defaultExport: ExportSettings = {
   videoPadding: 0.05,
   cornerRadius: 0.032,
   shadow: 0.5,
+  aspect: '16:9' as const,
+  motionBlur: 0,
 };
 
 const initialState: StudioState = {

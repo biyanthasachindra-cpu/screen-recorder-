@@ -14,6 +14,7 @@ import {
   Type,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
+import { ASPECTS } from '../lib/frame/aspect';
 import { exportVideo, exportSrt, exportFmAbhayaSrt, exportVtt, exportTxt, type ExportProgress } from '../lib/export/exporter';
 import type { ExportSettings } from '../types';
 import { MUSIC_TRACKS, renderMusicTrack } from '../lib/audio/music';
@@ -155,6 +156,21 @@ export default function ExportView() {
           removal, text-behind-person and FM-Abhaya-compatible typography — straight from your browser.
         </p>
 
+        <div className="h2" style={{ margin: '16px 0 8px' }}>Aspect ratio</div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+          {ASPECTS.map((a) => (
+            <button
+              key={a.id}
+              className={`res-card ${exportSettings.aspect === a.id ? 'active' : ''}`}
+              style={{ flex: '1 1 92px', minWidth: 92 }}
+              onClick={() => setExportSettings({ aspect: a.id })}
+              title={a.note}
+            >
+              <strong>{a.label}</strong>
+              <small>{a.note}</small>
+            </button>
+          ))}
+        </div>
         <div className="h2" style={{ margin: '16px 0 8px' }}>Resolution</div>
         <div className="res-grid">
           {RESOLUTIONS.map((r) => (
@@ -169,6 +185,20 @@ export default function ExportView() {
             4K export renders on a 3840×2160 canvas — heavy on low-power machines; expect longer render times.
           </p>
         )}
+
+        <div style={{ marginTop: 12 }}>
+          <div className="h2" style={{ marginBottom: 8 }}>Motion blur</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 44px', gap: 10, alignItems: 'center', maxWidth: 320 }}>
+            <input
+              type="range" min={0} max={1} step={0.05}
+              value={exportSettings.motionBlur ?? 0}
+              aria-label="Motion blur"
+              onChange={(e) => setExportSettings({ motionBlur: Number(e.target.value) })}
+            />
+            <span className="dim" style={{ fontSize: 10.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Math.round((exportSettings.motionBlur ?? 0) * 100)}%</span>
+          </div>
+          <p className="faint" style={{ fontSize: 10, marginTop: 4 }}>Shutter-style smear on fast motion. 0 is off; 40–60% reads like a natural camera.</p>
+        </div>
 
         <div style={{ display: 'flex', gap: 12, marginTop: 16, flexWrap: 'wrap' }}>
           <div style={{ flex: 1, minWidth: 150 }}>

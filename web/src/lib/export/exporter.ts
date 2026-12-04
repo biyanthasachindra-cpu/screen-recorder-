@@ -23,6 +23,11 @@ import { getPersonMask, upscaleMask } from '../recorder/segmenter';
 import { drawCaptionSegment } from './renderCaption';
 import { playSfx, getSharedAudioContext, type SfxName } from '../audio/sfx';
 import { renderMusicTrack } from '../audio/music';
+import { aspectRatio, coverRegion } from '../frame/aspect';
+import { applyMaskPath } from '../fx/mask';
+import { motionAt, stabilizationScale } from '../fx/stabilize';
+import { getMotionKnots, getAudioProcessing } from '../audio/runtime';
+import { drawTextTemplate } from '../text/renderTemplate';
 
 export interface ExportProgress {
   phase: 'preparing' | 'rendering' | 'finalizing';
@@ -145,6 +150,20 @@ export async function exportVideo(
     bitrate = preset.bitrate;
   }
 
+  // Aspect-ratio switch: the raster is reconfigured to the chosen ratio at the
+  // same long-side resolution (short side scaled down).
+  const outAspect = aspectRatio(settings.aspect);
+  if (settings.aspect && settings.aspect !== '16:9') {
+    const long = Math.max(width, height);
+    if (outAspect >= 1) {
+      width = Math.round(long);
+      height = Math.max(16, Math.round(long / outAspect));
+    } else {
+      height = Math.round(long);
+      width = Math.max(16, Math.round(long * outAspect));
+    }
+  }
+
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -157,9 +176,25 @@ export async function exportVideo(
   const elementSource = audioCtx.createMediaElementSource(sourceVideo);
   const gain = audioCtx.createGain();
   gain.gain.value = 1;
-  elementSource.connect(gain);
-  gain.connect(mediaDest);
-  gain.connect(audioCtx.destination);
+  // Program audio: when the user has prepared processed audio (denoise +
+  // voice effect), the element is muted and the processed buffer is scheduled
+  // instead — it is already rate-matched to the timeline.
+  const processed = project.audioEffects && (project.audioEffects.denoise > 0.001 || (project.audioEffects.voice ?? 'none') !== 'none')
+    ? getAudioProcessing('program')
+    : null;
+  let processedSource: AudioBufferSourceNode | null = null;
+  if (processed) {
+    gain.gain.value = 0;
+    processedSource = audioCtx.createBufferSource();
+    processedSource.buffer = processed;
+    const pGain = audioCtx.createGain();
+    pGain.gain.value = 1;
+    processedSource.connect(pGain).connect(mediaDest);
+  } else {
+    elementSource.connect(gain);
+    gain.connect(mediaDest);
+    gain.connect(audioCtx.destination);
+  }
 
   // ── Imported audio clip — mixed into the export audio ───────────────────
   let audioClipSource: AudioBufferSourceNode | null = null;
@@ -222,6 +257,13 @@ export async function exportVideo(
     console.warn('[export] GIF overlay prefetch failed — overlays will be skipped if decoding fails');
   }
   recorder.start(250);
+  if (processedSource) {
+    try {
+      processedSource.start(audioCtx.currentTime + 0.05);
+    } catch {
+      /* already started */
+    }
+  }
   const startedAt = performance.now();
 
   const maskCanvas = document.createElement('canvas');
@@ -277,6 +319,7 @@ export async function exportVideo(
   try { musicSource?.stop(); } catch { /* already ended */ }
   try { voiceoverSource?.stop(); } catch { /* already ended */ }
   try { audioClipSource?.stop(); } catch { /* already ended */ }
+  try { processedSource?.stop(); } catch { /* already ended */ }
   elementSource.disconnect();
   onProgress?.({ phase: 'finalizing', progress: 0.995, elapsedSec: (performance.now() - startedAt) / 1000 });
   if (recorder.state !== 'inactive') recorder.stop();
@@ -714,25 +757,73 @@ async function drawFrame(
       roundRectPath(target, dx, dy, dw, dh, radius);
       target.clip();
     }
+    // Shape mask clips the frame itself (inside the rounded composition box).
+    const clipMask = regionClip?.mask ?? null;
+    if (clipMask && clipMask.shape !== 'none') {
+      applyMaskPath(target, clipMask, dw, dh);
+      target.clip();
+    }
+    // Stabilisation: counter-translate/rotate by the smoothed camera path.
+    const knots = regionClip?.stabilize ? getMotionKnots(regionClip.id) : null;
+    let stabDx = 0;
+    let stabDy = 0;
+    let stabScale = 1;
+    let stabRot = 0;
+    if (knots && knots.length) {
+      const k = motionAt(knots, sourceT);
+      stabDx = k.dx;
+      stabDy = k.dy;
+      stabRot = k.rot;
+      stabScale = stabilizationScale(k, vw, vh, dw, dh);
+    }
     target.translate(cxF, cyF);
     if (regionRot) target.rotate((regionRot * Math.PI) / 180);
     target.scale(regionFlipH ? -1 : 1, regionFlipV ? -1 : 1);
+    if (stabScale !== 1 || stabDx !== 0 || stabDy !== 0 || stabRot !== 0) {
+      // Knots are in *source* pixels; the draw space is destW × destH.
+      target.translate((stabDx / Math.max(1, vw)) * destW, (stabDy / Math.max(1, vh)) * destH);
+      target.rotate(stabRot);
+      target.scale(stabScale, stabScale);
+    }
     target.drawImage(img, sx, sy, sw, sh, -destW / 2, -destH / 2, destW, destH);
+    // ── Motion blur: sample the frame a fraction of a shutter further along
+    // and composite with low alpha, smearing only fast movement.
+    const blur = Math.min(1, Math.max(0, settings.motionBlur ?? 0));
+    if (blur > 0.01 && img instanceof HTMLVideoElement) {
+      const shutter = 0.012 * blur * Math.max(1, (img.playbackRate || 1));
+      // Offset in *draw space* proportional to clip speed — a still frame has
+      // zero offset because its playbackRate is 0 in the stepped path.
+      const vel = (img.playbackRate || 0) * shutter * destW * 0.9;
+      if (Math.abs(vel) > 0.5) {
+        target.globalAlpha = 0.35 * blur;
+        for (let k = 1; k <= 3; k++) {
+          target.drawImage(img, sx, sy, sw, sh, -destW / 2 + (vel * k) / 3, -destH / 2, destW, destH);
+        }
+        target.globalAlpha = 1;
+      }
+    }
     target.restore();
   };
 
-  const srcAspect = vw / vh;
+  const activeClipForCrop = clipAtTime(project.clips, t).clip;
   const dstAspect = width / height;
-  let cw: number, ch: number;
-  if (srcAspect > dstAspect) {
-    cw = width;
-    ch = Math.round(width / srcAspect);
-  } else {
-    ch = height;
-    cw = Math.round(height * srcAspect);
-  }
-  const cx = (width - cw) / 2;
-  const cy = (height - ch) / 2;
+  // Auto reframe: when the output is narrower than the source (16:9 → 9:16),
+  // the visible window is a crop that follows the subject; otherwise the
+  // classic cover-fit applies.
+  const focus = activeClipForCrop?.reframeFocus ?? 0.5;
+  const cover = coverRegion(rsw, rsh, dstAspect, focus);
+  const frameCrop = {
+    sx: rsx + cover.x * rsw,
+    sy: rsy + cover.y * rsh,
+    sw: Math.max(4, cover.width * rsw),
+    sh: Math.max(4, cover.height * rsh),
+  };
+  // The composed frame fills the whole canvas (minus the padding applied below).
+  const cw = width;
+  const ch = height;
+  const cx = 0;
+  const cy = 0;
+  const srcAspect = frameCrop.sw / frameCrop.sh;
 
   // ── Backdrop ──────────────────────────────────────────────────────────────
   if (settings.greenScreen) {
@@ -822,7 +913,7 @@ async function drawFrame(
       ctx.shadowBlur = 0;
       ctx.shadowOffsetY = 0;
     }
-    drawRegion(ctx, frameSource, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, cornerR);
+    drawRegion(ctx, frameSource, frameCrop.sx, frameCrop.sy, frameCrop.sw, frameCrop.sh, frameX, frameY, frameW, frameH, cornerR);
     ctx.restore();
     if (cornerR > 0) {
       ctx.save();
@@ -833,7 +924,7 @@ async function drawFrame(
       ctx.restore();
     }
   } else {
-    drawRegion(ctx, frameSource, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, 0);
+    drawRegion(ctx, frameSource, frameCrop.sx, frameCrop.sy, frameCrop.sw, frameCrop.sh, frameX, frameY, frameW, frameH, 0);
   }
   ctx.restore();
   ctx.filter = 'none';
@@ -877,7 +968,7 @@ async function drawFrame(
       personCtx.clearRect(0, 0, width, height);
       personCtx.save();
       if (clipFilter !== 'none') personCtx.filter = clipFilter;
-      drawRegion(personCtx, frameSource, rsx, rsy, rsw, rsh, frameX, frameY, frameW, frameH, cornerR);
+      drawRegion(personCtx, frameSource, frameCrop.sx, frameCrop.sy, frameCrop.sw, frameCrop.sh, frameX, frameY, frameW, frameH, cornerR);
       personCtx.filter = 'none';
       personCtx.globalCompositeOperation = 'destination-in';
       personCtx.imageSmoothingEnabled = true;
@@ -886,7 +977,7 @@ async function drawFrame(
         // Map the crop window into mask space so person and frame stay aligned
         const ms = maskCanvas.width / vw;
         const mh = maskCanvas.height / vh;
-        drawRegion(personCtx, maskCanvas, rsx * ms, rsy * mh, rsw * ms, rsh * mh, frameX, frameY, frameW, frameH, 0);
+        drawRegion(personCtx, maskCanvas, frameCrop.sx * ms, frameCrop.sy * mh, frameCrop.sw * ms, frameCrop.sh * mh, frameX, frameY, frameW, frameH, 0);
       } else {
         personCtx.drawImage(maskCanvas, frameX, frameY, frameW, frameH);
       }
@@ -945,6 +1036,11 @@ async function drawFrame(
     if (primary && !settings.textBehindPerson) {
       drawCaptionSegment(ctx, primary, t, { width, height, fontScale: 1.0, fontFamily, layer: 'primary', timing: captionTiming });
     }
+  }
+
+  // ── Text templates (designed cards) ────────────────────────────────────────
+  if (project.textTemplate) {
+    drawTextTemplate(ctx, project.textTemplate, { width, height, time: t });
   }
 
   // ── Watermark ──────────────────────────────────────────────────────────────

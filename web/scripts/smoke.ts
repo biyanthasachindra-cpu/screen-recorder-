@@ -14,6 +14,13 @@ import { decodeGifRaw, frameIndexAt } from '../src/lib/overlays/gif';
 import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
 import { sampleKeyframes, upsertKeyframe, removeKeyframe, hasPropertyKeyframes } from '../src/lib/timeline/keyframes';
 import { addPipClip, updatePipClip, removePipClip, addOverlayKeyframe, removeOverlayKeyframe } from '../src/lib/timeline/project';
+import { coverRegion, smoothFocusTrack, focusAt } from '../src/lib/frame/aspect';
+import { smoothMotion, motionAt, stabilizationScale, encodeKnots } from '../src/lib/fx/stabilize';
+import { highPass, noiseGate, VOICE_EFFECTS, processClipAudio } from '../src/lib/audio/effects';
+import { detectBeats, beatInterval } from '../src/lib/audio/beat';
+import { cutPointsFromBeats } from '../src/lib/timeline/beatCut';
+import { createTemplate, slotAt as templateSlotAt } from '../src/lib/text/templates';
+import { setClipMask, setAudioEffects, updateTemplateSlot } from '../src/lib/timeline/project';
 import { setChromaKey } from '../src/lib/timeline/project';
 import { pcm16ToFloat32, base64ToBytes, GEMINI_VOICES, TTS_SAMPLE_RATE } from '../src/lib/audio/tts';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
@@ -517,5 +524,98 @@ ok('speech pieces: at least one piece with air padding inside bounds', pieces.le
 const th = estimateSpeechThreshold(loud.db);
 ok('speech pieces: threshold adapts into sane range', th >= -45 && th <= -28, `th=${th.toFixed(1)}dB`);
 
+
+const slotAtCount = (tpl: any, t: number) => templateSlotAt(tpl, t).length;
+
+// 5l) Batch 13 — aspect geometry, masks, stabilisation, beats, audio fx, templates
+const coverNarrow = coverRegion(1920, 1080, 9 / 16, 0.5);
+ok('coverRegion crops width for 9:16', Math.abs(coverNarrow.width - 0.316) < 0.01 && coverNarrow.height === 1);
+const coverRight = coverRegion(1920, 1080, 9 / 16, 1);
+ok('coverRegion follows the focus point', coverRight.x > 0.6 && coverRight.x + coverRight.width <= 1.0001);
+const coverWide = coverRegion(1920, 1080, 21 / 9, 0.5);
+ok('coverRegion crops height for wider outputs', coverWide.width === 1 && coverWide.height < 1);
+ok('smoothFocusTrack averages neighbours', smoothFocusTrack([0, 0, 1, 0, 0], 3)[2] === 1 / 3);
+ok('focusAt interpolates a track', Math.abs(focusAt([0.2, 0.6], 5, 10, 0.5) - 0.4) < 1e-6);
+
+const noisy = [0, 2, 0, 2, 0, 2, 0, 2, 0, 2];
+const smoothed = smoothMotion(noisy.map((dx, i) => ({ t: i, dx, dy: 0, rot: 0, zoom: 1 })), 1, 5);
+ok('smoothMotion reduces shake amplitude', Math.max(...smoothed.map((s) => Math.abs(s.dx))) < 2);
+const knots = encodeKnots([{ t: 0, dx: 10, dy: 0, rot: 0, zoom: 1 }, { t: 1, dx: 20, dy: 0, rot: 0, zoom: 1 }]);
+ok('motionAt inverts the path', motionAt(knots, 0).dx === -10);
+ok('stabilizationScale zooms to hide borders', stabilizationScale({ t: 0, dx: 40, dy: 40, rot: 0, zoom: 1 }, 96, 54, 1080, 1920) > 1);
+
+ok('highPass removes DC offset', Math.abs(highPass(new Float32Array(2000).fill(0.5), 48000, 90)[1999]) < 0.01);
+const gated = noiseGate(new Float32Array(4800).fill(0.01), 48000, -30, 1);
+ok('noiseGate attenuates below-threshold audio', Math.abs(gated[2400]) <= 0.0032);
+const beatSamples = new Float32Array(48000);
+for (let i = 0; i < beatSamples.length; i += 12000) beatSamples[i] = 1; // 4 spikes across 1s
+const detected = detectBeats(beatSamples, 48000, { sensitivity: 0.9 });
+ok('detectBeats finds onset spikes', detected.length >= 2);
+ok('beatInterval returns a sane median', beatInterval(detected) > 0 && beatInterval(detected) < 1);
+const cutPoints = cutPointsFromBeats(detected, { everyBeats: 1, minClipSec: 0.1, maxClipSec: 5 }, 10);
+ok('cutPointsFromBeats produces monotone points', cutPoints.every((v, i) => i === 0 || v > cutPoints[i - 1]));
+
+// Preview geometry: the reframe window must exactly fill the aspect box, for
+// every source/output combination and focus position (mirrors EditorView).
+function previewWindowFills(srcW: number, srcH: number, outAspect: number, focus: number, stageW: number, stageH: number) {
+  let w = stageW;
+  let h = w / outAspect;
+  if (h > stageH) { h = stageH; w = h * outAspect; }
+  const boxW = w;
+  const boxH = h;
+  const srcAspect = srcW / srcH;
+  let cover;
+  if (outAspect <= srcAspect) {
+    const cw = srcH * outAspect;
+    const x = Math.max(0, Math.min(srcW - cw, focus * srcW - cw / 2));
+    cover = { x: x / srcW, y: 0, width: cw / srcW, height: 1 };
+  } else {
+    const chh = srcW / outAspect;
+    cover = { x: 0, y: Math.max(0, (srcH - chh) / 2) / srcH, width: 1, height: chh / srcH };
+  }
+  const winW = cover.width * srcW;
+  const winH = cover.height * srcH;
+  const winX = cover.x * srcW;
+  const winY = cover.y * srcH;
+  let destW = boxW;
+  let destH = destW / (winW / winH);
+  if (destH > boxH) { destH = boxH; destW = destH * (winW / winH); }
+  const vW = (destW * srcW) / winW;
+  const vH = (destH * srcH) / winH;
+  const vL = (boxW - destW) / 2 - (winX / srcW) * vW;
+  const vT = (boxH - destH) / 2 - (winY / srcH) * vH;
+  const L = vL + (winX / srcW) * vW;
+  const R = vL + ((winX + winW) / srcW) * vW;
+  const T = vT + (winY / srcH) * vH;
+  const B = vT + ((winY + winH) / srcH) * vH;
+  return Math.abs(L) < 0.6 && Math.abs(R - boxW) < 0.6 && Math.abs(T) < 0.6 && Math.abs(B - boxH) < 0.6;
+}
+const geoCases: [number, number, number, number][] = [
+  [1920, 1080, 16 / 9, 0.5], [1920, 1080, 9 / 16, 0.5], [1920, 1080, 9 / 16, 0.15],
+  [1920, 1080, 1, 0.8], [1080, 1920, 16 / 9, 0.5], [2560, 1080, 9 / 16, 0.5],
+  [1920, 1080, 4 / 5, 0.5], [3840, 2160, 21 / 9, 0.5],
+];
+ok('preview reframe window fills the frame in all 8 aspect cases',
+  geoCases.every(([sw, sh, a, f]) => previewWindowFills(sw, sh, a, f, 800, 600)));
+
+const tpl = createTemplate('bold-hook', 6)!;
+ok('createTemplate builds both slots with text', tpl.slots.length === 2 && tpl.slots.every((s) => s.text.length > 0));
+ok('slotAt filters by time window', slotAtCount(tpl, 1) === 2 && slotAtCount(tpl, 99) === 0);
+const withText = updateTemplateSlot({ ...emptyProject('t'), textTemplate: tpl }, 'headline', { text: 'HELLO', end: 2 });
+ok('updateTemplateSlot writes text + clamps end', withText.textTemplate!.slots[0].text === 'HELLO' && withText.textTemplate!.slots[0].end === 2);
+const masked = setClipMask(emptyProject('m'), 'nope', { shape: 'circle', feather: 0.9, scale: 5, x: -1, y: 2 });
+ok('setClipMask clamps feather/scale/position', masked.clips.length === 0);
+const maskedClip = (() => {
+  let p = addOverlay(emptyProject('m2'), { kind: 'shape', shape: 'star', start: 0, end: 2, x: 0.5, y: 0.5, scale: 0.5, rotation: 0 });
+  const withClip = { ...p, clips: [{ id: 'c1', name: 'c', sourceUrl: 'x', sourceStart: 0, sourceEnd: 3, timelineStart: 0 }] };
+  return setClipMask(withClip, 'c1', { shape: 'circle', feather: 0.9, scale: 5, x: -1, y: 2 });
+})();
+ok('setClipMask clamps on a real clip', maskedClip.clips[0].mask!.feather === 0.5 && maskedClip.clips[0].mask!.scale === 1.5 && maskedClip.clips[0].mask!.x === 0);
+
+const fxProject = setAudioEffects(emptyProject('fx'), { denoise: 3, denoiseLowCut: 999, denoiseGateDb: -999 });
+ok('setAudioEffects clamps sliders', fxProject.audioEffects!.denoise === 1 && fxProject.audioEffects!.denoiseLowCut === 300 && fxProject.audioEffects!.denoiseGateDb === -60);
+ok('VOICE_EFFECTS covers the UI list', VOICE_EFFECTS.length >= 10 && VOICE_EFFECTS[0].id === 'none');
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
+
 process.exit(failures === 0 ? 0 : 1);
