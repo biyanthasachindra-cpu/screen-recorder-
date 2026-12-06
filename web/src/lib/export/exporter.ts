@@ -14,6 +14,10 @@ import { composeClipFilter } from '../fx/color';
 import { applyChromaKey } from '../fx/chromaKey';
 import { applyColorGrade, hasColorGrade } from '../fx/colorGrade';
 import { drawOverlays, drawPipSampled } from '../overlays/render';
+import { drawVideoTracks, seek as seekTrackVideo } from './trackRender';
+import { applyAdjustments, activeAdjustments } from '../fx/adjust';
+import { compositeSplit } from '../fx/splitScreen';
+import { ensureTracks } from '../timeline/tracks';
 import { prefetchOverlayGifs } from '../overlays/gif';
 import { sampleKeyframes } from '../timeline/keyframes';
 import type { PipClip } from '../../types';
@@ -23,7 +27,9 @@ import { getPersonMask, upscaleMask } from '../recorder/segmenter';
 import { drawCaptionSegment } from './renderCaption';
 import { playSfx, getSharedAudioContext, type SfxName } from '../audio/sfx';
 import { renderMusicTrack } from '../audio/music';
+import { startAudioTracks, stopAudioTracks, type StartedTrackAudio } from './trackAudio';
 import { aspectRatio, coverRegion } from '../frame/aspect';
+import { applyTransition, transitionOverlay } from '../fx/transitions';
 import { applyMaskPath } from '../fx/mask';
 import { motionAt, stabilizationScale } from '../fx/stabilize';
 import { getMotionKnots, getAudioProcessing } from '../audio/runtime';
@@ -301,6 +307,17 @@ export async function exportVideo(
     }
   }
 
+  // ── A1..A5 audio lanes — decoded and scheduled into the mix ────────────
+  let trackAudio: StartedTrackAudio[] = [];
+  if (project.tracks && project.tracks.some((tr) => tr.id.startsWith('A') && tr.items.length)) {
+    try {
+      trackAudio = await startAudioTracks(audioCtx, project, mediaDest);
+    } catch (e) {
+      console.warn('[export] audio-lane mixing failed — continuing without it', e);
+      trackAudio = [];
+    }
+  }
+
   // ── Single continuous render pass over the timeline ─────────────────────
   await renderTimeline({
     project,
@@ -326,6 +343,7 @@ export async function exportVideo(
 
   sourceVideo.pause();
   try { musicSource?.stop(); } catch { /* already ended */ }
+  stopAudioTracks(trackAudio);
   try { voiceoverSource?.stop(); } catch { /* already ended */ }
   try { audioClipSource?.stop(); } catch { /* already ended */ }
   try { processedSource?.stop(); } catch { /* already ended */ }
@@ -880,26 +898,8 @@ async function drawFrame(
     const fy = (zoom.y - 0.5) * height;
     ctx.translate(-fx * 0.9, -fy * 0.9);
   }
-  if (transition) {
-    if (transition.kind === 'zoom') {
-      const s = 1 + (1 - transitionProgress) * 0.35;
-      ctx.translate(width / 2, height / 2);
-      ctx.scale(s, s);
-      ctx.translate(-width / 2, -height / 2);
-    } else if (transition.kind === 'slide') {
-      ctx.translate((1 - transitionProgress) * width * 0.09, 0);
-    } else if (transition.kind === 'fade') {
-      ctx.globalAlpha = 0.25 + transitionProgress * 0.75;
-    } else if (transition.kind === 'flash') {
-      ctx.globalAlpha = 0.35 + transitionProgress * 0.65;
-    } else if (transition.kind === 'blur') {
-      ctx.filter = `blur(${Math.round((1 - transitionProgress) * 16)}px)`;
-    } else if (transition.kind === 'wipe') {
-      // Left-to-right reveal of the incoming clip (reveal over the backdrop)
-      ctx.beginPath();
-      ctx.rect(0, 0, Math.max(1, Math.round(width * transitionProgress)), height);
-      ctx.clip();
-    }
+  if (transition && transition.kind !== 'none') {
+    applyTransition(ctx, transition.kind, transitionProgress, width, height);
   }
   // Per-clip colour filter (CapCut Filters/Adjust) — composes with any
   // transition blur set above. Backdrop stays unfiltered by design.
@@ -1000,6 +1000,41 @@ async function drawFrame(
     }
   }
 
+  // ── Split-screen / collage ───────────────────────────────────────────
+  // Everything drawn so far (V1 + person pass) becomes one cell source; V2..V5
+  // cells come straight from their videos. Runs before overlays/captions so
+  // text wraps the collage instead of being sliced by it.
+  if (project.split && project.split.layout !== 'none') {
+    const splitScratch = document.createElement('canvas');
+    await compositeSplit(
+      ctx,
+      project,
+      t,
+      width,
+      height,
+      splitScratch,
+      seekTrackVideo,
+      (itemId) => {
+        for (const lane of ensureTracks(project)) {
+          if (lane.kind !== 'video' || lane.id === 'V1') continue;
+          const found = lane.items.find((it) => it.id === itemId);
+          if (found) return found;
+        }
+        return null;
+      },
+    );
+  }
+
+  // ── Adjustment layers — grade everything drawn below, before overlays ──
+  const adjustments = activeAdjustments(project, t);
+  if (adjustments.length) applyAdjustments(ctx, adjustments, width, height);
+
+  // ── Extra video tracks V2..V5 (above V1 + person, below PiP) ──
+  const splitActive = Boolean(project.split && project.split.layout !== 'none');
+  if (!splitActive && project.tracks?.some((tr) => tr.kind === 'video' && tr.id !== 'V1' && tr.items.length && !tr.muted)) {
+    await drawVideoTracks(ctx, project, t, width, height);
+  }
+
   // ── Picture-in-picture (above video+person, below stickers & captions) ──
   if (project.pip?.length) {
     await drawPipClips(ctx, project.pip, t, width, height);
@@ -1010,10 +1045,16 @@ async function drawFrame(
     await drawOverlays(ctx, project.overlays, t, width, height);
   }
 
-  // ── Transition flash overlay ───────────────────────────────────────────────
-  if (transition?.kind === 'flash') {
-    ctx.fillStyle = `rgba(255,255,255,${(1 - transitionProgress) * 0.85})`;
-    ctx.fillRect(0, 0, width, height);
+  // ── Transition colour / tint overlay ───────────────────────────────────────
+  if (transition && transition.kind !== 'none') {
+    const tint = transitionOverlay(transition.kind, transitionProgress);
+    if (tint) {
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = tint;
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+    }
   }
 
   // ── Captions ───────────────────────────────────────────────────────────────

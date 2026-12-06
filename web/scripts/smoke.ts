@@ -2,6 +2,7 @@
 import { ALL_CAPTION_STYLES as CAPTION_STYLES, CAPTION_STYLE_MAP, STYLE_CATEGORIES } from '../src/lib/captions/styles';
 import { CAPTION_FONTS, FONT_CATEGORIES, FONT_MAP, cssFontStack, canvasFontStack, styleFont } from '../src/lib/captions/fonts';
 import { groupLines, lineColor, lineTilt, ghostCopies, sweepPhase, lineFont } from '../src/lib/captions/fx';
+import { TRANSITIONS, TRANSITION_GROUPS, ALL_TRANSITIONS } from '../src/lib/fx/transitions';
 import { singlishToSinhala } from '../src/lib/captions/singlish';
 import { buildSrtFromSegments, parseSrt, segmentsFromSrt } from '../src/lib/captions/srt';
 import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
@@ -22,7 +23,11 @@ import { highPass, noiseGate, VOICE_EFFECTS, processClipAudio } from '../src/lib
 import { detectBeats, beatInterval } from '../src/lib/audio/beat';
 import { cutPointsFromBeats } from '../src/lib/timeline/beatCut';
 import { createTemplate, slotAt as templateSlotAt } from '../src/lib/text/templates';
-import { setClipMask, setAudioEffects, updateTemplateSlot } from '../src/lib/timeline/project';
+import { setClipMask, setAudioEffects, updateTemplateSlot, setKeyframeEase, setKeyframeCurve } from '../src/lib/timeline/project';
+import { addTrackItem, moveTrackItemToTrack, setTrackFlag, itemsAt, splitTrackItem, tracksDuration, videoTracksTopDown, defaultTracks, trackKind } from '../src/lib/timeline/tracks';
+import { SPLIT_LAYOUTS, splitRects } from '../src/lib/fx/splitScreen';
+import { newAdjustmentLayer, adjustmentFilterCss, adjustmentTint, activeAdjustments } from '../src/lib/fx/adjust';
+import { addAdjustment, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot } from '../src/lib/timeline/project';
 import { setChromaKey } from '../src/lib/timeline/project';
 import { pcm16ToFloat32, base64ToBytes, GEMINI_VOICES, TTS_SAMPLE_RATE } from '../src/lib/audio/tts';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
@@ -321,7 +326,12 @@ const kfs = [
 ];
 ok('sampleKeyframes interpolates linearly', Math.abs(sampleKeyframes(kfs, 'x', 2, 0) - 0.5) < 1e-6);
 ok('sampleKeyframes clamps before first and after last', sampleKeyframes(kfs, 'x', 0, 0) === 0.2 && sampleKeyframes(kfs, 'x', 99, 0) === 0.8);
-ok('sampleKeyframes eases with smoothstep', Math.abs(sampleKeyframes([{ ...kfs[0], ease: 'ease' as const }, kfs[1]], 'x', 2, 0) - 0.5) < 1e-6 && sampleKeyframes([{ ...kfs[0], ease: 'ease' as const }, kfs[1]], 'x', 1.5, 0) < 0.35);
+const easedSeg = [{ ...kfs[0], ease: 'ease' as const }, kfs[1]];
+const easedMid = sampleKeyframes(easedSeg, 'x', 2, 0);
+ok('sampleKeyframes eases with a cubic-bezier curve', easedMid > 0.53 && easedMid < 0.85 && sampleKeyframes(easedSeg, 'x', 1.2, 0) < 0.35, easedMid.toFixed(3));
+const curveSeg = [{ ...kfs[0], curve: { x1: 0.9, y1: 0, x2: 1, y2: 0.2 } }, kfs[1]];
+ok('custom bezier curve slows the start', sampleKeyframes(curveSeg, 'x', 1.5, 0) < 0.3);
+ok('hold ease steps to the previous value', sampleKeyframes([{ ...kfs[0], ease: 'hold' as const }, kfs[1]], 'x', 2.9, 0) === 0.2);
 const eased = upsertKeyframe([{ id: 'a', property: 'y', at: 1, value: 0.9 }, { id: 'b', property: 'x', at: 1, value: 0.1 }], { id: 'c', property: 'x', at: 2, value: 0.7 });
 ok('upsertKeyframe inserts sorted per property', eased.filter((k) => k.property === 'x').map((k) => k.at).join() === '1,2' && hasPropertyKeyframes(eased, 'x'));
 const upserted = upsertKeyframe(kfs, { id: 'k2b', property: 'x', at: 3.01, value: 0.9 });
@@ -656,6 +666,62 @@ ok('every impact look has an fx block', impact.every((s) => Boolean(s.fx)));
 ok('impact looks use forced line counts or effects', impact.every((s) => Boolean(s.fx && (s.fx.maxWordsPerLine || s.fx.ghosts || s.fx.sweepSpeed || s.fx.strike || s.fx.underlineScript))));
 ok('impact looks pin a registered font', impact.every((s) => s.fontId && FONT_MAP[s.fontId]));
 ok('per-line font palettes reference registered fonts', impact.every((s) => (s.fx?.lineFonts ?? []).every((f) => FONT_MAP[f])));
+
+// 5o) Transition catalogue
+ok('transition catalogue has 25+ kinds', ALL_TRANSITIONS.length >= 25, String(ALL_TRANSITIONS.length));
+ok('transition groups cover classic/wipe/motion/optical', TRANSITION_GROUPS.length >= 5);
+ok('every transition kind has a spec', ALL_TRANSITIONS.every((t) => Boolean(TRANSITIONS[t.id])));
+ok('pushLeft fully off-frame at p=0', Math.abs((TRANSITIONS.pushLeft.offsetX?.(0) ?? 0) - 1) < 1e-9);
+ok('fade alpha is 0 at p=0 and 1 at p=1', TRANSITIONS.fade.alpha?.(0) === 0 && TRANSITIONS.fade.alpha?.(1) === 1);
+ok('iris clip opens monotonically', (TRANSITIONS.iris.clipProgress?.(0.3) ?? 0) <= (TRANSITIONS.iris.clipProgress?.(0.6) ?? 0));
+ok('glitch produces a tint early, none late', Boolean(TRANSITIONS.glitch.tint?.(0.1)) && TRANSITIONS.glitch.tint?.(0.95) === null);
+
+// 5p) Keyframe ease/curve mutation
+const kfProject = (() => {
+  let pr = addOverlay(emptyProject('kf'), { kind: 'shape', shape: 'star', start: 0, end: 5, x: 0.2, y: 0.5, scale: 0.5, rotation: 0 });
+  const id = pr.overlays[0].id;
+  pr = addOverlayKeyframe(pr, id, { property: 'x', at: 1, value: 0.2 });
+  pr = addOverlayKeyframe(pr, id, { property: 'x', at: 3, value: 0.8 });
+  return { pr, id, kfId: pr.overlays[0].keyframes![0].id };
+})();
+const easeSet = setKeyframeEase(kfProject.pr, 'overlay', kfProject.id, kfProject.kfId, 'easeOut');
+ok('setKeyframeEase writes the ease', easeSet.overlays[0].keyframes![0].ease === 'easeOut');
+const curveSet = setKeyframeCurve(kfProject.pr, 'overlay', kfProject.id, kfProject.kfId, { x1: 0.9, y1: 0, x2: 1, y2: 1 });
+ok('setKeyframeCurve writes a bezier', curveSet.overlays[0].keyframes![0].curve?.x1 === 0.9);
+const curveCleared = setKeyframeCurve(curveSet, 'overlay', kfProject.id, kfProject.kfId, undefined);
+ok('setKeyframeCurve(undefined) removes the bezier', curveCleared.overlays[0].keyframes![0].curve === undefined);
+ok('bezier sampling differs from linear', Math.abs(sampleKeyframes(curveSet.overlays[0].keyframes, 'x', 2, 0) - 0.5) > 0.02);
+
+// 5q) Multi-track timeline
+const tlBase = emptyProject('tracks');
+ok('default lane set is 5 video + 5 audio', defaultTracks().length === 10 && defaultTracks().filter((t) => t.kind === 'video').length === 5 && defaultTracks().filter((t) => t.kind === 'audio').length === 5);
+ok('track kinds derive from the id prefix', trackKind('V3') === 'video' && trackKind('A2') === 'audio');
+const withItem = addTrackItem(tlBase, 'V2', { name: 'Overlay', sourceUrl: 'blob:x', start: 2, end: 6, sourceStart: 0, speed: 1, volume: 1, gain: 1, offsetX: 0, offsetY: 0, opacity: 1, muted: false });
+const v2 = withItem.tracks!.find((t) => t.id === 'V2')!;
+ok('addTrackItem lands on the requested lane', v2.items.length === 1 && withItem.tracks!.find((t) => t.id === 'V3')!.items.length === 0);
+ok('addTrackItem clamps a backwards range', (() => { const p2 = addTrackItem(tlBase, 'V2', { name: 'x', sourceUrl: 'b', start: 4, end: 1, sourceStart: 0, speed: 1, volume: 1, gain: 1, offsetX: 0, offsetY: 0, opacity: 1, muted: false }); const it = p2.tracks!.find((t) => t.id === 'V2')!.items[0]; return it.end > it.start; })());
+const movedTrack = moveTrackItemToTrack(withItem, v2.items[0].id, 'V4');
+ok('moveTrackItemToTrack relocates the item', movedTrack.tracks!.find((t) => t.id === 'V4')!.items.length === 1 && movedTrack.tracks!.find((t) => t.id === 'V2')!.items.length === 0);
+ok('video item cannot land on an audio lane', moveTrackItemToTrack(withItem, v2.items[0].id, 'A4').tracks!.find((t) => t.id === 'A4')!.items.length === 0);
+ok('itemsAt reports active item only inside its range', (() => { const lane = withItem.tracks!.find((t) => t.id === 'V2')!; return itemsAt(lane, 3).length === 1 && itemsAt(lane, 9).length === 0; })());
+ok('setTrackFlag toggles mute', setTrackFlag(withItem, 'V2', 'muted', true).tracks!.find((t) => t.id === 'V2')!.muted === true);
+const splitRes = splitTrackItem(withItem, v2.items[0].id, 4);
+ok('splitTrackItem creates two halves', splitRes.tracks!.find((t) => t.id === 'V2')!.items.length === 2 && splitRes.tracks!.find((t) => t.id === 'V2')!.items.every((i) => i.end - i.start > 0.05));
+ok('tracksDuration tracks the furthest item', Math.abs(tracksDuration(movedTrack) - 6) < 1e-6, String(tracksDuration(movedTrack)));
+ok('videoTracksTopDown orders V5 first', videoTracksTopDown(withItem)[0].id === 'V5');
+
+// 5r) Split-screen + adjustment layers
+ok('split layouts cover 9 cells max', Math.max(...Object.values(SPLIT_LAYOUTS).map((s) => s.count)) === 9);
+ok('split rects tile the frame without overlap at gap 0', (() => { const r = splitRects({ layout: 'four-grid', slots: [], gap: 0, radius: 0, background: '#000' }, 1000, 1000); const area = r.reduce((a, c) => a + c.w * c.h, 0); return Math.abs(area - 1000 * 1000) < 1; })());
+ok('split gap shrinks the cells', (() => { const r = splitRects({ layout: 'four-grid', slots: [], gap: 20, radius: 0, background: '#000' }, 1000, 1080); return r[0].w < 500; })());
+ok('setSplitLayout seeds one slot per cell', setSplitLayout(emptyProject('s'), 'nine-grid').split!.slots.length === 9);
+ok('setSplitSlot patches one cell only', (() => { let pr = setSplitLayout(emptyProject('s'), 'two-h'); pr = setSplitSlot(pr, 1, { source: 'track:abc' }); return pr.split!.slots[1].source === 'track:abc' && pr.split!.slots[0].source === 'program'; })());
+const adjPr = addAdjustment(emptyProject('a'), newAdjustmentLayer(1, 3));
+ok('new adjustment layer is identity-neutral', adjPr.adjustments!.length === 1 && adjustmentFilterCss(adjPr.adjustments![0]) === 'none');
+ok('adjustment filter string reflects brightness', adjustmentFilterCss({ ...adjPr.adjustments![0], brightness: 20 }).includes('brightness(1.200)'));
+ok('activeAdjustments respects the time window', activeAdjustments(adjPr, 2).length === 1 && activeAdjustments(adjPr, 5).length === 0);
+ok('temperature produces a tint wash', adjustmentTint({ ...adjPr.adjustments![0], temperature: 0.5 })?.startsWith('rgba(255,154,66') === true && adjustmentTint(adjPr.adjustments![0]) === null);
+ok('updateAdjustment patches, removeAdjustment clears', (() => { const up = updateAdjustment(adjPr, adjPr.adjustments![0].id, { saturation: 30 }); const removed = removeAdjustment(adjPr, adjPr.adjustments![0].id); return up.adjustments![0].saturation === 30 && removed.adjustments!.length === 0; })());
 
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 

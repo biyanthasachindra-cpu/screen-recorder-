@@ -50,10 +50,15 @@ import {
   AudioWaveform,
   Drum,
   LayoutTemplate,
+  Eye,
+  EyeOff,
+  X,
+  LayoutGrid,
+  Plus,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
-import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes } from '../lib/timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes, addAdjustment, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot, updateSplit } from '../lib/timeline/project';
 import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
 import { CHROMA_PRESETS, CHROMA_DEFAULTS } from '../lib/fx/chromaKey';
 import { HSL_CHANNELS, identityCurve, hasColorGrade, applyColorGrade, isHslNeutral } from '../lib/fx/colorGrade';
@@ -77,6 +82,7 @@ import { decodeAudioFile, cacheAudioClip, getCachedAudioClip, dropCachedAudioCli
 import { uid } from '../lib/captions/srt';
 import type { AudioEffects, ClipMask, FrameCapture, MaskShape, TemplateSlot, TransitionKind, VoiceEffectId, BeatPoint } from '../types';
 import { ASPECTS, aspectRatio, coverRegion } from '../lib/frame/aspect';
+import { TRANSITION_GROUPS, transitionPreviewCss, transitionOverlay } from '../lib/fx/transitions';
 import { MASK_SHAPES } from '../lib/fx/mask';
 import { motionAt, stabilizationScale } from '../lib/fx/stabilize';
 import { getMotionKnots, setMotionKnots, clearMotionKnots, setAudioProcessing, clearAudioProcessing, getAudioProcessing } from '../lib/audio/runtime';
@@ -86,8 +92,11 @@ import { VOICE_EFFECTS, processClipAudio } from '../lib/audio/effects';
 import { detectBeats } from '../lib/audio/beat';
 import { autoCutToBeats, DEFAULT_BEAT_CUT } from '../lib/timeline/beatCut';
 import { TEMPLATE_LIBRARY, createTemplate, defaultSlotText } from '../lib/text/templates';
-import { setClipMask, setClipStabilization, setReframeFocus, setReframeFocusMap, setTextTemplate, updateTemplateSlot, setAudioEffects } from '../lib/timeline/project';
+import { setClipMask, setClipStabilization, setReframeFocus, setReframeFocusMap, setTextTemplate, updateTemplateSlot, setAudioEffects, setKeyframeEase, setKeyframeCurve } from '../lib/timeline/project';
 import { drawTextTemplate } from '../lib/text/renderTemplate';
+import { SPLIT_LAYOUTS, ensureSplit } from '../lib/fx/splitScreen';
+import { newAdjustmentLayer, stackedAdjustmentFilter, adjustmentTint, adjustmentGlow, activeAdjustments } from '../lib/fx/adjust';
+import { ensureTracks, defaultTracks, addTrackItem, removeTrackItem, updateTrackItem, setTrackFlag, moveTrackItemToTrack, trackKind } from '../lib/timeline/tracks';
 
 const SPEED_CURVES: { id: import('../types').SpeedCurveId; label: string }[] = [
   { id: 'none', label: 'None' },
@@ -100,14 +109,98 @@ const SPEED_CURVES: { id: import('../types').SpeedCurveId; label: string }[] = [
 ];
 const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2, 4, 8];
 
-const TRANSITION_KINDS: { id: TransitionKind; label: string }[] = [
-  { id: 'fade', label: 'Fade' },
-  { id: 'slide', label: 'Slide' },
-  { id: 'zoom', label: 'Zoom' },
-  { id: 'wipe', label: 'Wipe' },
-  { id: 'blur', label: 'Blur' },
-  { id: 'flash', label: 'Flash' },
-];
+// Transition catalogue comes from lib/fx/transitions (groups + specs).
+
+// Preview only needs a guaranteed array of lanes.
+function ensureTracksForPreview(project: { tracks?: import('../types').TimelineTrack[] }) {
+  if (!project.tracks || !project.tracks.length) return defaultTracks();
+  return project.tracks;
+}
+
+// ── Split-screen live preview ─────────────────────────────────────────────
+// Mirrors the export compositor: one box per cell, cover-fitted source.
+// "program" cells clone the main <video> and follow its clock; track cells
+// clone their lane item. Deliberately dumb — no audio, no controls.
+function SplitPreview({
+  project, mainVideo, frameBox,
+}: {
+  project: import('../types').Project;
+  mainVideo: React.RefObject<HTMLVideoElement | null>;
+  frameBox: { left: number; top: number; w: number; h: number };
+}) {
+  const split = project.split;
+  const clones = useRef<Array<HTMLVideoElement | null>>([]);
+  useEffect(() => {
+    if (!split || split.layout === 'none') return;
+    let raf = 0;
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
+      const main = mainVideo.current;
+      clones.current.forEach((v) => {
+        if (!v || v.dataset.sync !== 'program' || !main) return;
+        if (Math.abs(v.currentTime - main.currentTime) > 0.08) v.currentTime = main.currentTime;
+        if (!main.paused && v.paused) void v.play().catch(() => {});
+        if (main.paused && !v.paused) v.pause();
+      });
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [mainVideo, split?.layout, split]);
+
+  if (!split || split.layout === 'none') return null;
+  const spec = SPLIT_LAYOUTS[split.layout];
+  const full = ensureSplit(split, split.layout);
+  const gapPx = Math.max(0, split.gap) * (frameBox.h / 1080);
+  const radiusPx = Math.max(0, split.radius) * (frameBox.h / 1080);
+  const items = ensureTracks(project)
+    .filter((tr) => tr.kind === 'video' && tr.id !== 'V1')
+    .flatMap((tr) => tr.items);
+  return (
+    <div
+      style={{
+        position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h,
+        background: split.background || '#000', zIndex: 2.6, pointerEvents: 'none', overflow: 'hidden',
+      }}
+      aria-hidden
+    >
+      {spec.cells.map((c, i) => {
+        const slot = full.slots[i] ?? { source: 'program' };
+        const item = slot.source.startsWith('track:') ? items.find((it) => it.id === slot.source.slice(6)) : null;
+        const src = item ? item.sourceUrl : project.sourceUrl;
+        if (!src) return null;
+        return (
+          <div
+            key={i}
+            style={{
+              position: 'absolute',
+              left: c.x * frameBox.w + gapPx / 2,
+              top: c.y * frameBox.h + gapPx / 2,
+              width: Math.max(1, c.w * frameBox.w - gapPx),
+              height: Math.max(1, c.h * frameBox.h - gapPx),
+              borderRadius: radiusPx,
+              overflow: 'hidden',
+              background: '#000',
+            }}
+          >
+            <video
+              key={`${i}-${src}`}
+              src={src}
+              muted
+              playsInline
+              preload="auto"
+              data-sync={item ? 'item' : 'program'}
+              ref={(el) => { clones.current[i] = el; }}
+              style={{
+                position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover',
+                transform: `scale(${Math.max(1, Math.min(3, slot.zoom ?? 1))})`,
+              }}
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function fmtTime(t: number) {
   const m = Math.floor(t / 60);
@@ -597,15 +690,20 @@ export default function EditorView() {
   }
 
   const overlayStyle = useMemo(() => {
-    if (!activeTransition) return undefined;
-    const p = transitionProgress;
-    switch (activeTransition.kind) {
-      case 'fade': return { background: '#000', opacity: 1 - p };
-      case 'flash': return { background: '#fff', opacity: (1 - p) * 0.85 };
-      case 'blur': return { background: 'rgba(255,255,255,0.02)', backdropFilter: `blur(${(1 - p) * 14}px)`, opacity: 1 };
-      default: return undefined;
+    if (!activeTransition || activeTransition.kind === 'none') return undefined;
+    const tint = transitionOverlay(activeTransition.kind, transitionProgress);
+    if (tint) return { background: tint, opacity: 1 };
+    if (activeTransition.kind === 'blur' || activeTransition.kind === 'mosaic' || activeTransition.kind === 'pixelate') {
+      return { background: 'rgba(255,255,255,0.02)', backdropFilter: `blur(${(1 - transitionProgress) * 14}px)`, opacity: 1 };
     }
+    return undefined;
   }, [activeTransition, transitionProgress]);
+
+  // Incoming-frame CSS for the active transition (transform/clip/filter/opacity)
+  const transitionCss = useMemo(
+    () => (activeTransition && activeTransition.kind !== 'none' ? transitionPreviewCss(activeTransition.kind, transitionProgress) : {}),
+    [activeTransition, transitionProgress],
+  );
 
   // ── Output geometry: the stage is an aspect box (16:9 → 9:16 changes it) ──
   const outAspect = useMemo(() => aspectRatio(exportSettings.aspect), [exportSettings.aspect]);
@@ -703,16 +801,41 @@ export default function EditorView() {
   const [selectedPipId, setSelectedPipId] = useState<string | null>(null);
   const shapeThumbs = useMemo(() => Object.fromEntries(SHAPES.map((s) => [s.id, shapeThumbnail(s.id, SHAPE_DEFAULT_COLOR, 40)])) as Record<string, string | null>, []);
 
-  const wrapperClipPath = activeTransition?.kind === 'wipe' ? `inset(0 ${(1 - transitionProgress) * 100}% 0 0)` : undefined;
-
   const wrapperTransform = useMemo(() => {
     let s = zoom.scale;
     let x = (0.5 - zoom.x) * (s - 1) * 100;
     let y = (0.5 - zoom.y) * (s - 1) * 100;
-    if (activeTransition?.kind === 'zoom') s *= 1 + (1 - transitionProgress) * 0.3;
-    if (activeTransition?.kind === 'slide') x += (1 - transitionProgress) * 9;
+    // Transition transforms come from the shared spec so preview matches export.
+    const tCss = transitionCss as { transform?: string };
+    if (tCss.transform) return `${tCss.transform} translate(${x}%, ${y}%) scale(${s})`;
     return `translate(${x}%, ${y}%) scale(${s})`;
-  }, [zoom, activeTransition, transitionProgress]);
+  }, [zoom, transitionCss]);
+
+  const wrapperClipPath = (transitionCss as { clipPath?: string }).clipPath;
+  const transitionFilter = (transitionCss as { filter?: string }).filter;
+  const transitionOpacity = (transitionCss as { opacity?: number }).opacity;
+
+  // ── Adjustment layers + split-screen (preview mirrors the export) ──────
+  const liveAdjustments = useMemo(() => activeAdjustments(project, t), [project, t]);
+  const adjustmentCss = useMemo(() => stackedAdjustmentFilter(liveAdjustments), [liveAdjustments]);
+  const adjustmentWashes = useMemo(
+    () =>
+      liveAdjustments.flatMap((a) => {
+        const out: { id: string; background: string; kind: 'tint' | 'glow' }[] = [];
+        const tint = adjustmentTint(a);
+        if (tint) out.push({ id: `${a.id}-tint`, background: tint, kind: 'tint' });
+        const glow = adjustmentGlow(a);
+        if (glow) out.push({ id: `${a.id}-glow`, background: glow, kind: 'glow' });
+        return out;
+      }),
+    [liveAdjustments],
+  );
+  const previewFilter = [transitionFilter, adjustmentCss === 'none' ? undefined : adjustmentCss]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+  const splitSpec = project.split && project.split.layout !== 'none' ? SPLIT_LAYOUTS[project.split.layout] : null;
+  const splitActive = Boolean(splitSpec);
 
   // ── HSL/Curves preview: redraw the graded frame each rAF while active ──
   useEffect(() => {
@@ -846,6 +969,9 @@ export default function EditorView() {
   const [beats, setBeats] = useState<BeatPoint[]>([]);
   const [beatSensitivity, setBeatSensitivity] = useState(0.5);
   const [styleCategory, setStyleCategory] = useState<string>('All');
+  const [laneDrag, setLaneDrag] = useState<{ itemId: string } | null>(null);
+  const trackFileRef = useRef<HTMLInputElement | null>(null);
+  const [trackImportLane, setTrackImportLane] = useState<string | null>(null);
   const [beatEvery, setBeatEvery] = useState(2);
   const [templateId, setTemplateId] = useState<string>(TEMPLATE_LIBRARY[0]?.id ?? 'bold-hook');
 
@@ -1136,6 +1262,39 @@ export default function EditorView() {
     });
   };
 
+  // ── Multi-track lanes: import a clip straight onto a chosen lane ──────────
+  const importTrackFile = (file: File, trackId: string) => {
+    const url = URL.createObjectURL(file);
+    const probe = document.createElement('video');
+    probe.preload = 'metadata';
+    probe.src = url;
+    probe.onloadedmetadata = () => {
+      const dur = Math.min(Math.max(0.5, probe.duration || 5), 600);
+      const start = tRef.current;
+      mutateProject((pr) =>
+        addTrackItem(pr, trackId, {
+          name: file.name.replace(/\.[^.]+$/, ''),
+          sourceUrl: url,
+          start,
+          end: start + dur,
+          sourceStart: 0,
+          speed: 1,
+          volume: 1,
+          gain: 1,
+          offsetX: 0,
+          offsetY: 0,
+          opacity: 1,
+          muted: false,
+        }),
+      );
+      toast('success', `Added to ${trackId} at the playhead`);
+    };
+    probe.onerror = () => {
+      URL.revokeObjectURL(url);
+      toast('error', 'Could not read that file');
+    };
+  };
+
   const importPipFile = (file: File) => {
     const url = URL.createObjectURL(file);
     const probe = document.createElement('video');
@@ -1320,6 +1479,7 @@ export default function EditorView() {
           style={{
             position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h,
             overflow: 'hidden', background: '#000', transform: wrapperTransform, clipPath: wrapperClipPath,
+            filter: previewFilter || undefined, opacity: transitionOpacity,
             transition: playing ? 'none' : 'transform 0.35s ease',
             borderRadius: exportSettings.cornerRadius > 0 ? Math.max(2, Math.min(frameBox.w, frameBox.h) * exportSettings.cornerRadius) : 0,
           }}
@@ -1364,6 +1524,62 @@ export default function EditorView() {
             </div>
           </div>
         </div>
+        {/* Extra video lanes V2..V5 — composited above V1, below overlays */}
+        {!splitActive && ensureTracksForPreview(project)
+          .filter((tr) => tr.kind === 'video' && tr.id !== 'V1' && !tr.hidden && !tr.muted && tr.items.some((i) => t >= i.start && t <= i.end))
+          .map((tr) => {
+            const item = tr.items.find((i) => t >= i.start && t <= i.end)!;
+            return (
+              <video
+                key={`${tr.id}-${item.id}`}
+                src={item.sourceUrl}
+                muted
+                playsInline
+                style={{
+                  position: 'absolute',
+                  left: frameBox.left + item.offsetX * frameBox.w,
+                  top: frameBox.top + item.offsetY * frameBox.h,
+                  width: frameBox.w,
+                  height: frameBox.h,
+                  objectFit: 'cover',
+                  opacity: item.opacity,
+                  zIndex: 2.5,
+                  pointerEvents: 'none',
+                }}
+                ref={(el) => {
+                  if (!el) return;
+                  const target = item.sourceStart + (t - item.start) * (item.speed ?? 1);
+                  if (Math.abs(el.currentTime - target) > 0.15) el.currentTime = Math.max(0, target);
+                }}
+                aria-hidden
+              />
+            );
+          })}
+        {/* Audio lanes A1..A5 — mixed in the browser during preview */}
+        {ensureTracksForPreview(project)
+          .filter((tr) => tr.kind === 'audio' && !tr.muted)
+          .flatMap((tr) =>
+            tr.items
+              .filter((i) => !i.muted && t >= i.start && t <= i.end)
+              .map((i) => (
+                <audio
+                  key={`${tr.id}-${i.id}`}
+                  src={i.sourceUrl}
+                  style={{ display: 'none' }}
+                  ref={(el) => {
+                    if (!el) return;
+                    el.volume = Math.min(1, Math.max(0, (i.volume ?? 1) * (i.gain ?? 1)));
+                    el.playbackRate = Math.min(16, Math.max(0.1, i.speed ?? 1));
+                    const target = i.sourceStart + (t - i.start) * (i.speed ?? 1);
+                    if (Math.abs(el.currentTime - target) > 0.25) el.currentTime = Math.max(0, target);
+                  }}
+                />
+              )),
+          )}
+        <SplitPreview project={project} mainVideo={videoRef} frameBox={frameBox} />
+        {adjustmentWashes.map((w) => (
+          <div key={w.id} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2.7, background: w.background }} />
+        ))}
         {(hasOverlays || project.textTemplate) && (
           <canvas
             ref={overlayCanvasRef}
@@ -1996,6 +2212,8 @@ export default function EditorView() {
                   onSeek={seek}
                   onRemove={(id) => mutateProject((p) => removeOverlayKeyframe(p, ov.id, id))}
                   onClearProperty={(prop) => mutateProject((p) => clearOverlayPropertyKeyframes(p, ov.id, prop))}
+                  onSetEase={(kfId, ease) => mutateProject((p) => setKeyframeEase(p, 'overlay', ov.id, kfId, ease))}
+                  onSetCurve={(kfId, curve) => mutateProject((p) => setKeyframeCurve(p, 'overlay', ov.id, kfId, curve))}
                 />
                 {ov.kind === 'shape' && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
@@ -2257,10 +2475,116 @@ export default function EditorView() {
                   onSeek={seek}
                   onRemove={(id) => mutateProject((p) => removePipKeyframe(p, pip.id, id))}
                   onClearProperty={(prop) => mutateProject((p) => clearPipPropertyKeyframes(p, pip.id, prop))}
+                  onSetEase={(kfId, ease) => mutateProject((p) => setKeyframeEase(p, 'pip', pip.id, kfId, ease))}
+                  onSetCurve={(kfId, curve) => mutateProject((p) => setKeyframeCurve(p, 'pip', pip.id, kfId, curve))}
                 />
               </div>
             );
           })()}
+        </div>
+
+        {/* Split-screen / collage */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><LayoutGrid size={12} /> Split screen <span style={{ color: 'var(--text-faint)' }}>· collage</span></div>
+          <select
+            className="input"
+            value={project.split?.layout ?? 'none'}
+            onChange={(e) => mutateProject((p) => setSplitLayout(p, e.target.value as import('../types').SplitLayout))}
+            aria-label="Split-screen layout"
+            style={{ width: '100%' }}
+          >
+            {(Object.keys(SPLIT_LAYOUTS) as import('../types').SplitLayout[]).map((l) => (
+              <option key={l} value={l}>{SPLIT_LAYOUTS[l].label}</option>
+            ))}
+          </select>
+          {project.split && project.split.layout !== 'none' && (() => {
+            const split = ensureSplit(project.split, project.split.layout);
+            const cellCount = SPLIT_LAYOUTS[split.layout].cells.length;
+            const videoItems = ensureTracks(project)
+              .filter((tr) => tr.kind === 'video' && tr.id !== 'V1')
+              .flatMap((tr) => tr.items.map((it) => ({ ...it, lane: tr.id })));
+            return (
+              <div style={{ marginTop: 8 }}>
+                {Array.from({ length: cellCount }).map((_, i) => (
+                  <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5 }}>
+                    <span className="dim" style={{ fontSize: 9.5, width: 34 }}>cell {i + 1}</span>
+                    <select
+                      className="input"
+                      value={split.slots[i]?.source ?? 'program'}
+                      onChange={(e) => mutateProject((p) => setSplitSlot(p, i, { source: e.target.value }))}
+                      aria-label={`Cell ${i + 1} source`}
+                      style={{ flex: 1, fontSize: 10, padding: '3px 6px' }}
+                    >
+                      <option value="program">Main recording</option>
+                      {videoItems.map((it) => (
+                        <option key={it.id} value={`track:${it.id}`}>{it.lane} · {it.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                ))}
+                <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                  <label style={{ flex: 1, fontSize: 9.5 }} className="dim">Gap
+                    <input type="range" min={0} max={40} step={1} value={split.gap} aria-label="Split gap"
+                      onChange={(e) => mutateProject((p) => updateSplit(p, { gap: Number(e.target.value) }))} style={{ width: '100%' }} />
+                  </label>
+                  <label style={{ flex: 1, fontSize: 9.5 }} className="dim">Round
+                    <input type="range" min={0} max={80} step={1} value={split.radius} aria-label="Split corner radius"
+                      onChange={(e) => mutateProject((p) => updateSplit(p, { radius: Number(e.target.value) }))} style={{ width: '100%' }} />
+                  </label>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Adjustment layers */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Wand2 size={12} /> Adjustment layers <span style={{ color: 'var(--text-faint)' }}>· grade below</span></div>
+          <button
+            className="btn btn-sm btn-ghost"
+            onClick={() => mutateProject((p) => addAdjustment(p, newAdjustmentLayer(tRef.current, Math.min(project.duration || tRef.current + 5, tRef.current + 5))))}
+            style={{ width: '100%' }}
+          >
+            <Plus size={12} /> Add adjustment layer
+          </button>
+          {(project.adjustments ?? []).map((a) => (
+            <div key={a.id} style={{ border: '1px solid var(--border-strong)', borderRadius: 10, padding: '7px 9px', marginTop: 7, background: 'var(--panel-2)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Wand2 size={11} />
+                <input
+                  className="input"
+                  value={a.name}
+                  onChange={(e) => mutateProject((p) => updateAdjustment(p, a.id, { name: e.target.value }))}
+                  aria-label="Adjustment layer name"
+                  style={{ flex: 1, fontSize: 10.5, padding: '2px 6px' }}
+                />
+                <button className="icon-toggle" style={{ width: 20, height: 20 }} title="Remove adjustment layer" aria-label="Remove adjustment layer"
+                  onClick={() => mutateProject((p) => removeAdjustment(p, a.id))}><Trash2 size={10} /></button>
+              </div>
+              <div className="dim" style={{ fontSize: 9.5, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>{fmtTime(a.start)} → {fmtTime(a.end)}</div>
+              {([
+                ['brightness', 'Brightness', -100, 100, 1],
+                ['contrast', 'Contrast', -100, 100, 1],
+                ['saturation', 'Saturation', -100, 100, 1],
+                ['temperature', 'Temperature', -1, 1, 0.01],
+                ['blur', 'Blur', 0, 1, 0.01],
+                ['glow', 'Glow', 0, 1, 0.01],
+                ['opacity', 'Opacity', 0, 1, 0.01],
+              ] as const).map(([key, label, min, max, step]) => (
+                <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                  <span className="dim" style={{ fontSize: 9.5, width: 62 }}>{label}</span>
+                  <input
+                    type="range" min={min} max={max} step={step}
+                    value={a[key]}
+                    aria-label={`Adjustment ${label}`}
+                    onChange={(e) => mutateProject((p) => updateAdjustment(p, a.id, { [key]: Number(e.target.value) }))}
+                    style={{ flex: 1 }}
+                  />
+                  <span style={{ fontSize: 9, width: 30, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{a[key]}</span>
+                </div>
+              ))}
+            </div>
+          ))}
         </div>
 
         {/* Imported audio — music / recordings mixed into preview + export */}
@@ -2514,14 +2838,22 @@ export default function EditorView() {
         <div>
           <div className="h2" style={{ marginBottom: 8 }}>Transitions</div>
           <div className="effect-grid">
-            {TRANSITION_KINDS.map((kind) => (
-              <button
-                key={kind.id}
-                className={`effect-btn ${transitionKind === kind.id ? 'active' : ''}`}
-                onClick={() => setTransitionKind(kind.id)}
-              >
-                {kind.label}
-              </button>
+            {TRANSITION_GROUPS.map((group) => (
+              <div key={group.group} style={{ gridColumn: '1 / -1' }}>
+                <div className="faint" style={{ fontSize: 9, margin: '4px 0 3px', letterSpacing: 0.6 }}>{group.group.toUpperCase()}</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+                  {group.kinds.map((kind) => (
+                    <button
+                      key={kind.id}
+                      className={`effect-btn ${transitionKind === kind.id ? 'active' : ''}`}
+                      onClick={() => setTransitionKind(kind.id)}
+                      style={{ fontSize: 9.5, padding: '4px 3px' }}
+                    >
+                      {kind.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             ))}
           </div>
           <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
@@ -2795,6 +3127,106 @@ export default function EditorView() {
                 </div>
               </div>
             )}
+
+            {/* Multi-track lanes — V2..V5 video, A1..A5 audio */}
+            <input
+              ref={trackFileRef}
+              type="file"
+              accept="video/*,audio/*"
+              style={{ display: 'none' }}
+              aria-hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f && trackImportLane) importTrackFile(f, trackImportLane);
+                e.target.value = '';
+                setTrackImportLane(null);
+              }}
+            />
+            {ensureTracks(project).filter((tr) => tr.id !== 'V1').map((tr) => (
+              <div
+                key={tr.id}
+                className="track-row"
+                style={{ height: 30, opacity: tr.muted || tr.hidden ? 0.45 : 1 }}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const itemId = e.dataTransfer.getData('text/track-item');
+                  if (itemId) mutateProject((pr) => moveTrackItemToTrack(pr, itemId, tr.id));
+                }}
+              >
+                <div className="track-label" style={{ display: 'flex', alignItems: 'center', gap: 2, fontSize: 8.5 }}>
+                  <button
+                    className="icon-toggle"
+                    style={{ width: 15, height: 15 }}
+                    title={tr.muted ? `Unmute ${tr.id}` : `Mute ${tr.id}`}
+                    onClick={() => mutateProject((pr) => setTrackFlag(pr, tr.id, 'muted', !tr.muted))}
+                  >
+                    {tr.muted ? <VolumeX size={9} /> : <Volume2 size={9} />}
+                  </button>
+                  {trackKind(tr.id) === 'video' && (
+                    <button
+                      className="icon-toggle"
+                      style={{ width: 15, height: 15 }}
+                      title={tr.hidden ? `Show ${tr.id}` : `Hide ${tr.id}`}
+                      onClick={() => mutateProject((pr) => setTrackFlag(pr, tr.id, 'hidden', !tr.hidden))}
+                    >
+                      {tr.hidden ? <EyeOff size={9} /> : <Eye size={9} />}
+                    </button>
+                  )}
+                  <span>{tr.id}</span>
+                </div>
+                <div className="track-lane" style={{ minHeight: 28 }}>
+                  {tr.items.map((item) => (
+                    <div
+                      key={item.id}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('text/track-item', item.id);
+                        setLaneDrag({ itemId: item.id });
+                      }}
+                      onDragEnd={() => setLaneDrag(null)}
+                      onClick={() => seek(item.start)}
+                      title={`${item.name} — ${fmtTime(item.start)} → ${fmtTime(item.end)}`}
+                      style={{
+                        position: 'absolute',
+                        left: item.start * pxPerSec,
+                        width: Math.max(14, (item.end - item.start) * pxPerSec),
+                        top: 4,
+                        height: 20,
+                        borderRadius: 5,
+                        border: `1px solid ${laneDrag?.itemId === item.id ? 'var(--gold)' : trackKind(tr.id) === 'video' ? 'rgba(111,168,255,0.45)' : 'rgba(61,220,132,0.45)'}`,
+                        background: trackKind(tr.id) === 'video' ? 'rgba(111,168,255,0.16)' : 'rgba(61,220,132,0.14)',
+                        color: trackKind(tr.id) === 'video' ? '#8db8ff' : '#8ff0b8',
+                        fontSize: 8,
+                        padding: '0 5px',
+                        overflow: 'hidden',
+                        whiteSpace: 'nowrap',
+                        cursor: 'grab',
+                        userSelect: 'none',
+                      }}
+                    >
+                      {item.name}
+                      <button
+                        className="icon-toggle"
+                        style={{ position: 'absolute', right: 1, top: 1, width: 13, height: 13 }}
+                        title="Remove item"
+                        onClick={(e) => { e.stopPropagation(); mutateProject((pr) => removeTrackItem(pr, item.id)); }}
+                      >
+                        <X size={8} />
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    className="btn btn-sm btn-ghost"
+                    style={{ position: 'absolute', left: 2, top: 4, height: 20, padding: '0 6px', fontSize: 8.5 }}
+                    title={`Add media to ${tr.id} at the playhead`}
+                    onClick={() => { setTrackImportLane(tr.id); trackFileRef.current?.click(); }}
+                  >
+                    + {tr.id}
+                  </button>
+                </div>
+              </div>
+            ))}
 
             {/* SFX lane */}
             <div className="track-row sfx-lane">

@@ -1,10 +1,11 @@
 // Timeline project model operations: splitting, ripple delete, trimming,
 // clip insertion. All operations are pure functions over the project.
 
-import type { AudioEffects, ClipMask, ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, PipClip, Project, SpeedCurveId, Stabilization, TemplateSlot, TextTemplate, TimedOverlay, VideoClip, ZoomKeyframe } from '../../types';
+import type { AdjustmentLayer, AudioEffects, ClipMask, KeyframeCurve, KeyframeEase, ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, PipClip, Project, SpeedCurveId, SplitLayout, SplitScreen, SplitSlot, Stabilization, TemplateSlot, TextTemplate, TimedOverlay, VideoClip, ZoomKeyframe } from '../../types';
 import { upsertKeyframe, removeKeyframe, removePropertyKeyframes, type PropertyKeyframe } from './keyframes';
 import { defaultCurves, defaultHsl } from '../fx/colorGrade';
 import { uid } from '../captions/srt';
+import { SPLIT_LAYOUTS } from '../fx/splitScreen';
 
 export function emptyProject(name = 'Untitled Project'): Project {
   return {
@@ -518,6 +519,43 @@ function clamp(v: number, min: number, max: number) {
 
 // ── Overlays (stickers / GIFs / shapes) ─────────────────────────────────────
 
+// ── Keyframe timing: ease + custom bezier per keyframe ─────────────────────
+function mutateKeyframe(
+  project: Project,
+  kind: 'overlay' | 'pip',
+  ownerId: string,
+  kfId: string,
+  fn: (kf: PropertyKeyframe) => PropertyKeyframe,
+): Project {
+  const apply = <T extends { id: string; keyframes?: PropertyKeyframe[] }>(item: T): T =>
+    item.id === ownerId && item.keyframes
+      ? { ...item, keyframes: item.keyframes.map((k) => (k.id === kfId ? fn(k) : k)) }
+      : item;
+  return kind === 'overlay'
+    ? { ...project, overlays: project.overlays.map(apply) }
+    : { ...project, pip: (project.pip ?? []).map(apply) };
+}
+
+export function setKeyframeEase(
+  project: Project,
+  kind: 'overlay' | 'pip',
+  ownerId: string,
+  kfId: string,
+  ease: KeyframeEase,
+): Project {
+  return mutateKeyframe(project, kind, ownerId, kfId, (k) => ({ ...k, ease, curve: undefined }));
+}
+
+export function setKeyframeCurve(
+  project: Project,
+  kind: 'overlay' | 'pip',
+  ownerId: string,
+  kfId: string,
+  curve: KeyframeCurve | undefined,
+): Project {
+  return mutateKeyframe(project, kind, ownerId, kfId, (k) => ({ ...k, ease: curve ? 'linear' : k.ease, curve }));
+}
+
 // ── Output geometry: aspect ratio + auto-reframe focus ─────────────────────
 export function setReframeFocus(project: Project, clipId: string, focus: number): Project {
   return {
@@ -751,4 +789,41 @@ export function clearPipPropertyKeyframes(project: Project, pipId: string, prope
       c.id === pipId ? { ...c, keyframes: removePropertyKeyframes(c.keyframes, property) } : c,
     ),
   };
+}
+
+// ── Split-screen / collage ──────────────────────────────────────────────────
+
+export function setSplitLayout(project: Project, layout: SplitLayout): Project {
+  const prev = project.split ?? { layout: 'none' as SplitLayout, slots: [], gap: 6, radius: 0, background: '#000000' };
+  const slots = prev.slots.slice(0, SPLIT_LAYOUTS[layout].cells.length);
+  while (slots.length < SPLIT_LAYOUTS[layout].cells.length) slots.push({ source: 'program' });
+  return { ...project, split: { ...prev, layout, slots } };
+}
+
+export function setSplitSlot(project: Project, index: number, patch: Partial<SplitSlot>): Project {
+  if (!project.split) return project;
+  const slots = project.split.slots.map((s, i) => (i === index ? { ...s, ...patch } : s));
+  return { ...project, split: { ...project.split, slots } };
+}
+
+export function updateSplit(project: Project, patch: Partial<Omit<SplitScreen, 'layout' | 'slots'>>): Project {
+  if (!project.split) return project;
+  return { ...project, split: { ...project.split, ...patch } };
+}
+
+// ── Adjustment layers ───────────────────────────────────────────────────────
+
+export function addAdjustment(project: Project, layer: AdjustmentLayer): Project {
+  return { ...project, adjustments: [...(project.adjustments ?? []), layer] };
+}
+
+export function updateAdjustment(project: Project, id: string, patch: Partial<AdjustmentLayer>): Project {
+  return {
+    ...project,
+    adjustments: (project.adjustments ?? []).map((a) => (a.id === id ? { ...a, ...patch } : a)),
+  };
+}
+
+export function removeAdjustment(project: Project, id: string): Project {
+  return { ...project, adjustments: (project.adjustments ?? []).filter((a) => a.id !== id) };
 }

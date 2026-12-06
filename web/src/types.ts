@@ -30,7 +30,19 @@ export interface ZoomKeyframe {
   easing: 'snap' | 'smooth';
 }
 
-export type TransitionKind = 'none' | 'fade' | 'slide' | 'zoom' | 'wipe' | 'blur' | 'flash';
+export type TransitionKind =
+  | 'none'
+  // classic
+  | 'fade' | 'slide' | 'zoom' | 'wipe' | 'blur' | 'flash'
+  // directional / geometric
+  | 'slideUp' | 'slideDown' | 'pushLeft' | 'pushRight'
+  | 'wipeRight' | 'wipeUp' | 'wipeDown' | 'iris' | 'circleOpen'
+  | 'venetian' | 'blinds' | 'checker'
+  // optical / light
+  | 'spin' | 'zoomOut' | 'whip' | 'glitch' | 'shimmer' | 'lightLeak'
+  | 'filmBurn' | 'neonPulse'
+  // dissolves
+  | 'crossDissolve' | 'mosaic' | 'pixelate' | 'softWipe';
 
 export interface ClipTransition {
   id: string;
@@ -221,7 +233,15 @@ export type ShapeId =
   | 'burst'
   | 'line';
 
-export type KeyframeEase = 'linear' | 'ease';
+export type KeyframeEase = 'linear' | 'ease' | 'easeIn' | 'easeOut' | 'easeInOut' | 'hold';
+
+/** Cubic-bezier timing curve (x1,y1,x2,y2) — the CapCut-style curve editor. */
+export interface KeyframeCurve {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
 
 export interface PropertyKeyframe {
   id: string;
@@ -229,6 +249,7 @@ export interface PropertyKeyframe {
   at: number; // timeline seconds
   value: number;
   ease?: KeyframeEase;
+  curve?: KeyframeCurve; // per-keyframe custom bezier (overrides `ease` outgoing)
 }
 
 export interface TimedOverlay {
@@ -262,6 +283,87 @@ export interface PipClip {
   keyframes?: PropertyKeyframe[]; // animated x/y/scale/rotation/opacity
 }
 
+export type TrackKind = 'video' | 'audio';
+
+/** A clip instance on a multi-track lane (V2..V5 video, A1..A5 audio). */
+export interface TrackItem {
+  id: string;
+  name: string;
+  sourceUrl: string;
+  start: number; // timeline seconds
+  end: number;
+  sourceStart: number; // in-point in the source
+  speed: number; // 0.1..16
+  volume: number; // audio: 0..2
+  gain: number; // audio: 0..2
+  offsetX: number; // video: -0.5..0.5 position nudge
+  offsetY: number;
+  opacity: number; // 0..1
+  muted: boolean;
+}
+
+export interface TimelineTrack {
+  id: string; // 'V1'..'V5' | 'A1'..'A5'
+  kind: TrackKind;
+  name: string;
+  muted: boolean;
+  hidden: boolean;
+  locked: boolean;
+  items: TrackItem[];
+}
+
+/** Split-screen / collage layout for the program video. */
+export type SplitLayout =
+  | 'none'
+  | 'two-h' | 'two-v'
+  | 'three-left' | 'three-top'
+  | 'four-grid'
+  | 'six-grid'
+  | 'nine-grid'
+  | 'pip-corner';
+
+/** A fill cell: what to draw in a split-screen region. */
+export interface SplitSlot {
+  /** 'program' = the main recording; 'track:<itemId>' = a V2..V5 item. */
+  source: string;
+  /** Optional trim inside the cell (0..1 of the cell) — reframing. */
+  zoom?: number;
+  offsetX?: number;
+  offsetY?: number;
+}
+
+export interface SplitScreen {
+  layout: SplitLayout;
+  slots: SplitSlot[];
+  gap: number; // px at 1080p reference
+  radius: number; // rounded corner radius
+  background: string; // hex colour filling the gaps
+}
+
+/** One adjustment layer: a stack of effect params applied to everything drawn
+ *  below it between `start` and `end` (seconds). Values are multipliers /
+ *  amounts in the same units as the export filters. */
+export interface AdjustmentLayer {
+  id: string;
+  name: string;
+  start: number;
+  end: number;
+  /** 0 = no change; positive brightens, negative darkens. */
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  /** 0..1 — how much warm/cool the layer pushes (positive = warm). */
+  temperature: number;
+  /** 0..1 blur amount (0 = none). */
+  blur: number;
+  /** 0..1 haze/glow lift. */
+  glow: number;
+  /** Optional CSS filter string *in addition to* the numeric params. */
+  extraFilter?: string;
+  /** Blend of the layer's colour grade (0..1). */
+  opacity: number;
+}
+
 export interface Project {
   name: string;
   sourceUrl: string | null;
@@ -282,6 +384,9 @@ export interface Project {
   pip: PipClip[]; // picture-in-picture clips on their own timed layer
   textTemplate?: TextTemplate | null; // designed title/caption template cards
   audioEffects?: AudioEffects; // voice effects + denoise (preview + export)
+  tracks?: TimelineTrack[]; // multi-track lanes (V2..V5 / A1..A5); V1 = clips[]
+  split?: SplitScreen | null; // split-screen / collage layout
+  adjustments?: AdjustmentLayer[]; // adjustment layers (above tracks, below overlays)
 }
 
 export type BeatId = 'kick' | 'snare' | 'hat';
