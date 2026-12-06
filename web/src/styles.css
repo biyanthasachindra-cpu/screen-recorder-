@@ -260,8 +260,12 @@ input, select, textarea { font-family: var(--font-ui); color: inherit; }
 .surprise-notes li::before { content: '▸'; color: var(--gold); }
 
 /* ── Captions view ───────────────────────────────────────────────────────── */
-.captions-layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 12px; width: 100%; min-height: 0; padding: 12px; }
-.caption-preview-pane { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.captions-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px 360px; gap: 12px; width: 100%; min-height: 0; padding: 12px; }
+@media (max-width: 1500px) { .captions-layout { grid-template-columns: minmax(0, 1fr) 380px; } .caption-styles-pane { display: none; } }
+.caption-preview-pane { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; }
+.caption-styles-pane { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.caption-styles-card { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.caption-styles-card .style-grid { max-height: none; flex: 1; min-height: 0; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); }
 .preview-stage {
   position: relative; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--border);
   background: linear-gradient(160deg, #1a1c26 0%, #101018 100%);

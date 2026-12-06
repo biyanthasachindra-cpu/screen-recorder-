@@ -64,6 +64,8 @@ import { readGiphyKey, writeGiphyKey, searchGiphyStickers, GiphyError, type Giph
 import { drawOverlays, drawPipSampled } from '../lib/overlays/render';
 import { sampleKeyframes, hasPropertyKeyframes } from '../lib/timeline/keyframes';
 import KeyframePanel from './KeyframePanel';
+import { CaptionStack } from './CaptionPreview';
+import { CAPTION_STYLES, STYLE_CATEGORIES } from '../lib/captions/styles';
 import { removeSilences } from '../lib/timeline/silenceCut';
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
@@ -131,6 +133,7 @@ export default function EditorView() {
     addClickZooms,
     setSettings,
     setExportSettings,
+    applyStyleToAll,
   } = useStudio();
   const { project, selectedClipId, surpriseLabel, lastSurpriseNotes, settings, exportSettings } = state;
   const [looks, setLooks] = useState<LookPreset[]>(() => listLookPresets());
@@ -841,6 +844,7 @@ export default function EditorView() {
   const [beatBusy, setBeatBusy] = useState(false);
   const [beats, setBeats] = useState<BeatPoint[]>([]);
   const [beatSensitivity, setBeatSensitivity] = useState(0.5);
+  const [styleCategory, setStyleCategory] = useState<string>('All');
   const [beatEvery, setBeatEvery] = useState(2);
   const [templateId, setTemplateId] = useState<string>(TEMPLATE_LIBRARY[0]?.id ?? 'bold-hook');
 
@@ -1370,7 +1374,30 @@ export default function EditorView() {
             aria-label="Timed overlays — drag to reposition"
           />
         )}
+        {/* Live captions — same renderer as the Captions page and the export */}    
+        <div
+          style={{ position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h, zIndex: 4, pointerEvents: 'none', overflow: 'hidden' }}
+          aria-label="Caption preview"
+        >
+          <CaptionStack
+            captions={project.captions}
+            t={t}
+            fontFamily={settings.fontFamily}
+            timing={settings.captionTiming}
+            fontScale={settings.captionFontScale * (frameBox.h / Math.max(240, stageSize.h))}
+            sizeVw={(frameBox.w / Math.max(320, window.innerWidth || 1280)) * 2.6 * settings.captionFontScale}
+          />
+        </div>
         {overlayStyle && <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', ...overlayStyle }} />}
+        {primaryCaptionCount === 0 && (
+          <button
+            className="lane-empty"
+            style={{ position: 'absolute', left: '50%', bottom: 14, transform: 'translateX(-50%)', zIndex: 5, pointerEvents: 'auto' }}
+            onClick={() => setStep('captions')}
+          >
+            No captions yet — generate them to see them here
+          </button>
+        )}
         <div style={{ position: 'absolute', top: 12, left: 12, display: 'flex', gap: 6 }}>
           <span className="rec-badge" style={{ position: 'static', borderColor: 'var(--border-strong)', color: 'var(--text)' }}>
             {fmtTime(t)} / {fmtTime(duration)}
@@ -1984,6 +2011,58 @@ export default function EditorView() {
           {project.overlays.length === 0 && (
             <p className="faint" style={{ fontSize: 9, marginTop: 6, lineHeight: 1.4 }}>Overlays appear above the video and below captions, and render in export exactly as previewed.</p>
           )}
+        </div>
+
+        {/* Caption style — pick a look without leaving the Edit page */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Type size={12} /> Caption style
+            <button className="btn btn-sm btn-ghost" style={{ marginLeft: 'auto' }} onClick={() => setStep('captions')}>
+              Captions →
+            </button>
+          </div>
+          <div className="category-tabs" style={{ marginBottom: 6 }}>
+            {['All', ...STYLE_CATEGORIES].map((c) => (
+              <button key={c} className="category-tab" data-active={styleCategory === c} onClick={() => setStyleCategory(c)}>
+                {c}
+              </button>
+            ))}
+          </div>
+          <div className="style-grid" style={{ maxHeight: 210 }}>
+            {CAPTION_STYLES.filter((s) => styleCategory === 'All' || s.category === styleCategory).map((style) => {
+              const active = (project.captions.find((c) => c.layer === 'primary')?.styleId ?? 'classic-white') === style.id;
+              return (
+                <button
+                  key={style.id}
+                  className={`style-card ${active ? 'active' : ''}`}
+                  onClick={() => {
+                    if (primaryCaptionCount === 0) { toast('warn', 'Generate AI captions first — then pick a style'); return; }
+                    applyStyleToAll(style.id, 'primary');
+                    toast('success', `Style “${style.name}” applied to all caption lines`);
+                  }}
+                  title={`${style.name} · ${style.category}`}
+                >
+                  <span
+                    className="style-preview sinhala"
+                    style={{
+                      ...(style.gradientCss
+                        ? { backgroundImage: style.gradientCss, WebkitBackgroundClip: 'text' as const, backgroundClip: 'text' as const, WebkitTextFillColor: 'transparent' }
+                        : { color: style.colorCss }),
+                      textShadow: style.gradientCss ? 'none' : style.textShadowCss,
+                      background: style.backdrop !== 'none' ? style.backgroundCss : undefined,
+                      padding: style.backdrop !== 'none' ? '2px 10px' : undefined,
+                      borderRadius: style.backdrop === 'pill' ? 999 : style.backdrop && style.backdrop !== 'none' ? 6 : undefined,
+                      fontWeight: style.fontWeight,
+                      textTransform: style.uppercase ? 'uppercase' : 'none',
+                    }}
+                  >
+                    {(project.captions.find((c) => c.layer === 'primary')?.words?.[0]?.text ?? 'කැප්ෂන්').slice(0, 12)}
+                  </span>
+                  <span className="style-name">{style.name}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Text templates — designed cards */}

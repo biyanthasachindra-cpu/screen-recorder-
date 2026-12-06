@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { CAPTION_STYLES, STYLE_CATEGORIES, CAPTION_STYLE_MAP } from '../lib/captions/styles';
+import { CaptionLine, CaptionStack } from './CaptionPreview';
 import { parseSrt, segmentsFromSrt, buildSrtFromSegments, segmentText } from '../lib/captions/srt';
 import { singlishToSinhala } from '../lib/captions/singlish';
 import { CAPTION_LAYER_IDS, captionLayerLabel, captionLayerScale, captionLayerIndex, nextFreeLayer } from '../lib/captions/layers';
@@ -83,8 +84,6 @@ export default function CaptionsView() {
   const lowConfidence = allWords.filter((w) => (w.confidence ?? 1) < 0.62).length;
   const activeStyleId = primary[0]?.styleId ?? 'classic-white';
 
-  const activePrimary = primary.find((s) => t >= s.words[0]?.start - 0.06 && t <= s.words[s.words.length - 1]?.end + 0.2);
-  const activeSecondary = secondary.find((s) => t >= s.words[0]?.start - 0.06 && t <= s.words[s.words.length - 1]?.end + 0.2);
   const activeExtraLayers = extraLayers
     .map(({ layer, segments }) => ({ layer, active: segments.find((s) => t >= s.words[0]?.start - 0.06 && t <= s.words[s.words.length - 1]?.end + 0.2) }))
     .filter((entry) => entry.active) as { layer: string; active: CaptionSegment }[];
@@ -444,24 +443,14 @@ export default function CaptionsView() {
             <video ref={videoRef} src={project.sourceUrl} playsInline preload="auto" style={{ outline: 'none' }} />
           )}
           <div className="preview-grid" />
-          {/* Extra translation layers (layer3..layer5), stacked above */}
-          {activeExtraLayers.map(({ layer, active }) => (
-            <div className="caption-overlay secondary" key={layer} style={{ bottom: `${17 + captionLayerIndex(layer) * 13}%` }}>
-              <CaptionLine seg={active} t={t} fontScale={captionLayerScale(layer)} fontFamily={settings.fontFamily} timing={settings.captionTiming} />
-            </div>
-          ))}
-          {/* Secondary (English) layer */}
-          {activeSecondary && (
-            <div className="caption-overlay secondary">
-              <CaptionLine seg={activeSecondary} t={t} fontScale={0.62} fontFamily={settings.fontFamily} timing={settings.captionTiming} />
-            </div>
-          )}
-          {/* Primary layer */}
-          {activePrimary && (
-            <div className="caption-overlay primary">
-              <CaptionLine seg={activePrimary} t={t} fontScale={settings.captionFontScale} fontFamily={settings.fontFamily} timing={settings.captionTiming} />
-            </div>
-          )}
+          {/* Caption layers — shared renderer with the Edit preview */}
+          <CaptionStack
+            captions={project.captions}
+            t={t}
+            fontFamily={settings.fontFamily}
+            timing={settings.captionTiming}
+            fontScale={settings.captionFontScale}
+          />
           {/* Center play toggle */}
           {!playing && (
             <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', pointerEvents: 'none' }}>
@@ -538,65 +527,6 @@ export default function CaptionsView() {
         </div>
 
         {/* Style browser */}
-        <div className="panel" style={{ padding: 12 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <div className="h2" style={{ fontSize: 11 }}><Type size={12} style={{ verticalAlign: -1 }} /> {CAPTION_STYLES.length} caption styles</div>
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-              <span className="faint" style={{ fontSize: 10 }}>Font</span>
-              <select
-                value={settings.fontFamily}
-                onChange={(e) => setSettings({ fontFamily: e.target.value as any })}
-                style={{ background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '5px 7px', fontSize: 11 }}
-              >
-                <option value="abhaya">Abhaya Libre (FM-Abhaya compatible)</option>
-                <option value="noto-sinhala">Noto Serif Sinhala</option>
-                <option value="system">Inter (Latin)</option>
-              </select>
-              <input
-                type="range" min={0.75} max={1.35} step={0.05} value={settings.captionFontScale}
-                onChange={(e) => setSettings({ captionFontScale: Number(e.target.value) })}
-                title="Caption size"
-                style={{ width: 80 }}
-              />
-            </div>
-          </div>
-          <div className="category-tabs" style={{ margin: '10px 0' }}>
-            {['All', ...STYLE_CATEGORIES].map((c) => (
-              <button key={c} className="category-tab" data-active={category === c} onClick={() => setCategory(c)}>
-                {c}
-              </button>
-            ))}
-          </div>
-          <div className="style-grid">
-            {CAPTION_STYLES.filter((s) => category === 'All' || s.category === category).map((style) => (
-              <button
-                key={style.id}
-                className={`style-card ${activeStyleId === style.id ? 'active' : ''}`}
-                onClick={() => { applyStyleToAll(style.id, 'primary'); toast('success', `Style “${style.name}” applied to all caption lines`); }}
-                title={`${style.name} · ${style.category}`}
-              >
-                <span
-                  className="style-preview sinhala"
-                  style={{
-                    ...(style.gradientCss
-                      ? { backgroundImage: style.gradientCss, WebkitBackgroundClip: 'text', backgroundClip: 'text', WebkitTextFillColor: 'transparent' }
-                      : { color: style.colorCss }),
-                    textShadow: style.gradientCss ? 'none' : style.textShadowCss,
-                    background: style.backdrop !== 'none' ? style.backgroundCss : undefined,
-                    padding: style.backdrop !== 'none' ? '2px 10px' : undefined,
-                    borderRadius: style.backdrop === 'pill' ? 999 : style.backdrop && style.backdrop !== 'none' ? 6 : undefined,
-                    fontWeight: style.fontWeight,
-                    textTransform: style.uppercase ? 'uppercase' : 'none',
-                  }}
-                >
-                  {PREVIEW_SAMPLE.split(' ')[0]}
-                </span>
-                <span className="style-name">{style.name}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-
         {/* Singlish → Sinhala */}
         <div className="panel singlish-box" style={{ padding: 12 }}>
           <div className="h2" style={{ fontSize: 11 }}><Languages size={12} style={{ verticalAlign: -1 }} /> Singlish → Sinhala</div>
@@ -686,6 +616,68 @@ export default function CaptionsView() {
             </div>
           )}
           {translateProgress && <div className="faint" style={{ fontSize: 10.5 }}>{translateProgress}</div>}
+        </div>
+      </div>
+
+      {/* ─────────── Style browser (middle column) ─────────── */}
+      <div className="caption-styles-pane">
+        <div className="panel caption-styles-card" style={{ padding: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="h2" style={{ fontSize: 11 }}><Type size={12} style={{ verticalAlign: -1 }} /> {CAPTION_STYLES.length} caption styles</div>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <span className="faint" style={{ fontSize: 10 }}>Font</span>
+              <select
+                value={settings.fontFamily}
+                onChange={(e) => setSettings({ fontFamily: e.target.value as any })}
+                style={{ background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '5px 7px', fontSize: 11 }}
+              >
+                <option value="abhaya">Abhaya Libre (FM-Abhaya compatible)</option>
+                <option value="noto-sinhala">Noto Serif Sinhala</option>
+                <option value="system">Inter (Latin)</option>
+              </select>
+              <input
+                type="range" min={0.75} max={1.35} step={0.05} value={settings.captionFontScale}
+                onChange={(e) => setSettings({ captionFontScale: Number(e.target.value) })}
+                title="Caption size"
+                style={{ width: 80 }}
+              />
+            </div>
+          </div>
+          <div className="category-tabs" style={{ margin: '10px 0' }}>
+            {['All', ...STYLE_CATEGORIES].map((c) => (
+              <button key={c} className="category-tab" data-active={category === c} onClick={() => setCategory(c)}>
+                {c}
+              </button>
+            ))}
+          </div>
+          <div className="style-grid">
+            {CAPTION_STYLES.filter((s) => category === 'All' || s.category === category).map((style) => (
+              <button
+                key={style.id}
+                className={`style-card ${activeStyleId === style.id ? 'active' : ''}`}
+                onClick={() => { applyStyleToAll(style.id, 'primary'); toast('success', `Style “${style.name}” applied to all caption lines`); }}
+                title={`${style.name} · ${style.category}`}
+              >
+                <span
+                  className="style-preview sinhala"
+                  style={{
+                    ...(style.gradientCss
+                      ? { backgroundImage: style.gradientCss, WebkitBackgroundClip: 'text', backgroundClip: 'text', WebkitTextFillColor: 'transparent' }
+                      : { color: style.colorCss }),
+                    textShadow: style.gradientCss ? 'none' : style.textShadowCss,
+                    background: style.backdrop !== 'none' ? style.backgroundCss : undefined,
+                    padding: style.backdrop !== 'none' ? '2px 10px' : undefined,
+                    borderRadius: style.backdrop === 'pill' ? 999 : style.backdrop && style.backdrop !== 'none' ? 6 : undefined,
+                    fontWeight: style.fontWeight,
+                    textTransform: style.uppercase ? 'uppercase' : 'none',
+                  }}
+                >
+                  {PREVIEW_SAMPLE.split(' ')[0]}
+                </span>
+                <span className="style-name">{style.name}</span>
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -801,132 +793,3 @@ export default function CaptionsView() {
 }
 
 // ── Live caption line renderer (mirrors export styling) ─────────────────────
-function CaptionLine({
-  seg,
-  t,
-  fontScale,
-  fontFamily,
-  timing = 'word',
-}: {
-  seg: CaptionSegment;
-  t: number;
-  fontScale: number;
-  fontFamily: 'abhaya' | 'noto-sinhala' | 'system';
-  timing?: 'word' | 'line';
-}) {
-  const style = CAPTION_STYLE_MAP[seg.styleId] ?? CAPTION_STYLE_MAP['classic-white'];
-  const segStart = seg.words[0]?.start ?? 0;
-  const segEnd = seg.words[seg.words.length - 1]?.end ?? segStart + 1;
-  const cps = Math.max(18, seg.words.reduce((n, w) => n + w.text.length + 1, 0) / Math.max(0.8, segEnd - segStart));
-  const typedBudget = style.animation === 'typing' ? Math.floor((t - segStart) * cps) : Number.POSITIVE_INFINITY;
-
-  let charBudget = typedBudget;
-  const font =
-    fontFamily === 'abhaya'
-      ? '"Abhaya Libre","Noto Serif Sinhala",serif'
-      : fontFamily === 'noto-sinhala'
-        ? '"Noto Serif Sinhala",serif'
-        : 'Inter,system-ui,sans-serif';
-
-  const wordsToShow: { word: CaptionWord; display: string; active: boolean }[] = [];
-  for (const w of seg.words) {
-    if (style.animation === 'typing') {
-      if (charBudget <= 0) break;
-      const take = Math.min(w.text.length, charBudget);
-      if (take <= 0) break;
-      wordsToShow.push({ word: w, display: w.text.slice(0, take), active: take >= w.text.length });
-      charBudget -= w.text.length + 1;
-    } else if (timing === 'line') {
-      // Line timing — the whole sentence appears at once (line mode); nothing dims.
-      wordsToShow.push({ word: w, display: w.text, active: true });
-    } else {
-      const visible = t >= w.start - 0.06;
-      if (!visible) continue;
-      const active = t >= w.start - 0.04 && t <= w.end + 0.12;
-      wordsToShow.push({ word: w, display: w.text, active });
-    }
-  }
-
-  const containerStyle: CSSProperties = {
-    fontFamily: font,
-    fontWeight: style.fontWeight,
-    fontStyle: style.italic ? 'italic' : 'normal',
-    fontSize: `${Math.round(2.6 * fontScale * (fontFamily === 'system' ? 1 : 1.06))}vw`,
-    textTransform: style.uppercase ? 'uppercase' : 'none',
-    letterSpacing: style.letterSpacing ? `${style.letterSpacing}px` : undefined,
-    background: style.backdrop && style.backdrop !== 'none' ? (style.backgroundCss ?? 'rgba(0,0,0,0.75)') : undefined,
-    padding: style.backdrop && style.backdrop !== 'none' ? '0.12em 0.55em' : undefined,
-    borderRadius: style.backdrop === 'pill' ? 999 : style.backdrop && style.backdrop !== 'none' ? 12 : undefined,
-  };
-
-  return (
-    <div className="cap-line sinhala" style={containerStyle}>
-      {wordsToShow.map(({ word, display, active }, wordIndex) => {
-        const hlMode = style.hlMode;
-        const hlColor = style.hl ?? '#ffe234';
-        const isKeyword = /\d/.test(word.text) || word.text.length >= 6 || /^[A-Z0-9]{3,}$/.test(word.text);
-        const baseSolid = { color: style.colorCss, textShadow: style.textShadowCss } as CSSProperties;
-        const wordStyle: CSSProperties = style.gradientCss
-          ? {
-              backgroundImage: style.gradientCss,
-              WebkitBackgroundClip: 'text',
-              backgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
-              color: 'transparent',
-            }
-          : { ...baseSolid };
-
-        // Keyword emphasis (Bunny's “keywords” highlight mode)
-        if (hlMode === 'keywords' && isKeyword) {
-          wordStyle.color = hlColor;
-          delete wordStyle.backgroundImage;
-          delete (wordStyle as any).WebkitTextFillColor;
-          wordStyle.textShadow = style.textShadowCss ?? `0 0 14px ${hlColor}55`;
-        }
-        // Active-word / fill modes (Bunny's karaoke modes)
-        if (hlMode === 'active' || hlMode === 'fill') {
-          delete wordStyle.backgroundImage;
-          delete (wordStyle as any).WebkitTextFillColor;
-          if (active) {
-            wordStyle.color = hlColor;
-            wordStyle.textShadow = style.textShadowCss ?? `0 2px 4px rgba(0,0,0,0.8)`;
-          } else {
-            wordStyle.color = style.id === 'word-reveal' ? 'rgba(255,255,255,0.28)' : style.colorCss;
-          }
-        }
-        if (style.unspokenDim !== undefined && !active && hlMode !== 'keywords') {
-          wordStyle.opacity = style.unspokenDim;
-        }
-        // Motion accents
-        if ((style.animation === 'word-pop' || style.animation === 'bounce') && active) {
-          wordStyle.transform = 'scale(1.22)';
-          wordStyle.filter = 'brightness(1.25)';
-        } else if (style.animation === 'slam') {
-          const local = Math.min(1, Math.max(0, (t - word.start) / 0.3));
-          const eased = 1 - Math.pow(1 - local, 3);
-          wordStyle.transform = `scale(${2.25 - 1.25 * eased})`;
-          wordStyle.filter = `brightness(${1.6 - 0.6 * eased})`;
-        } else if (style.animation === 'fade') {
-          const local = Math.min(1, Math.max(0, (t - word.start + 0.08) / 0.3));
-          wordStyle.opacity = local;
-        } else if (style.animation === 'slide-up') {
-          const local = Math.min(1, Math.max(0, (t - word.start + 0.08) / 0.3));
-          wordStyle.transform = `translateY(${(1 - local) * 0.55}em)`;
-          wordStyle.opacity = local;
-        } else if (style.animation === 'flicker') {
-          // Neon flicker — deterministic dips, mirrors the export renderer
-          const h = Math.sin(Math.floor(t * 14) * 12.9898 + word.start * 78.233 + wordIndex * 37.719) * 43758.5453;
-          const r = h - Math.floor(h);
-          wordStyle.opacity = r > 0.22 ? 1 : 0.3;
-        }
-        wordStyle.display = 'inline-block';
-        wordStyle.transition = 'transform 0.12s ease, opacity 0.18s ease';
-        return (
-          <span key={word.id} className="cap-word" style={wordStyle}>
-            {display}
-          </span>
-        );
-      })}
-    </div>
-  );
-}
