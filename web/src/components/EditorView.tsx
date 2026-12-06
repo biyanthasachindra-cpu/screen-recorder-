@@ -65,7 +65,7 @@ import { drawOverlays, drawPipSampled } from '../lib/overlays/render';
 import { sampleKeyframes, hasPropertyKeyframes } from '../lib/timeline/keyframes';
 import KeyframePanel from './KeyframePanel';
 import { CaptionStack } from './CaptionPreview';
-import { CAPTION_STYLES, STYLE_CATEGORIES } from '../lib/captions/styles';
+import { ALL_CAPTION_STYLES as CAPTION_STYLES, STYLE_CATEGORIES } from '../lib/captions/styles';
 import { removeSilences } from '../lib/timeline/silenceCut';
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';

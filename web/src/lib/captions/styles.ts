@@ -1,6 +1,12 @@
-// 67 caption styles — registry built for this studio (53 feature-set styles + 14 Bunny's Caption Plugin originals, authorized by the author).
+// Caption style registry. Every style here is an original design for this
+// studio — no third-party style set is reproduced. (History: an earlier
+// revision carried 14 styles described as ports of a third-party plugin; that
+// claim could not be substantiated and those styles were replaced with the
+// original designs in the "Studio Signature" category below.)
 // Each style ships with (a) CSS-class tokens used by the live HTML preview
 // (see styles.css `cap-*`) and (b) canvas paint parameters used by the export renderer.
+
+import { EXTENDED_STYLES } from './stylesExtended';
 
 export type StyleCategory =
   | 'Essential'
@@ -11,7 +17,15 @@ export type StyleCategory =
   | 'Typing & Motion'
   | 'Sinhala Special'
   | 'Bilingual'
-  | 'Bunnys Originals';
+  | 'Studio Signature'
+  | 'Cinematic'
+  | 'Lyrics'
+  | 'Broadcast'
+  | 'Casual'
+  | 'Corporate'
+  | 'Social'
+  | 'Anime'
+  | 'Minimal';
 
 export interface CaptionStyle {
   id: string;
@@ -37,14 +51,14 @@ export interface CaptionStyle {
   fontWeight: number;
   gradientCss?: string; // gradient text for CSS preview (background-clip:text)
   secondaryHint?: boolean; // designed for bilingual second layer
-  // Bunny's Caption Plugin primitives (used with authorization)
+  // Word-highlight modes
   hlMode?: 'off' | 'active' | 'keywords' | 'fill';
   hl?: string; // accent colour for highlighted words (default #FFD400)
-  unspokenDim?: number; // alpha applied to not-yet-spoken words (dynamic-minimal style)
-  bunnys?: boolean; // ported from uday629/Bunnys-Caption-Plugin (see NOTICE)
+  unspokenDim?: number; // alpha applied to not-yet-spoken words
 }
 
 const css = (s: CaptionStyle) => s;
+
 
 export const CAPTION_STYLES: CaptionStyle[] = [
   // ── Essential (8) ──────────────────────────────────────────────────────────
@@ -115,25 +129,26 @@ export const CAPTION_STYLES: CaptionStyle[] = [
   css({ id: 'bilingual-split', name: 'Split Ink', category: 'Bilingual', fill: '#f2f2f2', colorCss: '#f2f2f2', stroke: 'rgba(0,0,0,0.7)', strokeWidth: 0.08, animation: 'slide-up', fontWeight: 700, secondaryHint: true, textShadowCss: '0 2px 6px rgba(0,0,0,0.7)' }),
   css({ id: 'bilingual-news', name: 'Island News', category: 'Bilingual', fill: '#ffffff', colorCss: '#ffffff', animation: 'slide-up', fontWeight: 600, backdrop: 'fullbar', backdropColor: 'rgba(5,5,8,0.85)', backgroundCss: 'rgba(5,5,8,0.85)', secondaryHint: true }),
   css({ id: 'bilingual-minimal', name: 'Duo Minimal', category: 'Bilingual', fill: '#e8e9ee', colorCss: '#e8e9ee', animation: 'fade', fontWeight: 500, secondaryHint: true, textShadowCss: '0 1px 4px rgba(0,0,0,0.7)' }),
-  // ── Bunny's Caption Plugin originals (ported with authorization) ────────────
-  css({ id: 'bunny-sunset', name: 'Bunny Sunset', category: 'Bunnys Originals', fill: '#ffffff', colorCss: '#ffffff', stroke: '#08080a', strokeWidth: 0.12, shadowColor: '#6a2bff', shadowBlur: 18, animation: 'word-pop', fontWeight: 800, hlMode: 'active', hl: '#ff8a00', textShadowCss: '0 0 18px #6a2bff, 0 2px 4px rgba(0,0,0,0.8)', bunnys: true }),
-  css({ id: 'hormozi-yellow', name: 'Hormozi Yellow', category: 'Bunnys Originals', fill: '#ffe600', colorCss: '#ffe600', stroke: '#000000', strokeWidth: 0.17, animation: 'word-pop', fontWeight: 400, hlMode: 'off', textShadowCss: '0 4px 0 #000, 0 8px 16px rgba(0,0,0,0.6)', bunnys: true }),
-  css({ id: 'team-green-box', name: 'Team Green Box', category: 'Bunnys Originals', fill: '#ffffff', colorCss: '#ffffff', animation: 'word-pop', fontWeight: 700, backdrop: 'pill', backdropColor: '#2fbf71', backgroundCss: '#2fbf71', hlMode: 'active', hl: '#ffffff', bunnys: true }),
-  css({ id: 'ignite-red-glow', name: 'Ignite Red Glow', category: 'Bunnys Originals', fill: '#ffffff', colorCss: '#ffffff', animation: 'fade', fontWeight: 800, shadowColor: '#ff1f1f', shadowBlur: 24, hlMode: 'off', textShadowCss: '0 0 26px #ff1f1f, 0 0 60px rgba(255,31,31,0.55)', bunnys: true }),
-  css({ id: 'gold-boost', name: 'Gold Boost', category: 'Bunnys Originals', fill: '#ffd000', fillGradient: ['#fff3b0', '#d4a017'], gradientCss: 'linear-gradient(180deg,#fff3b0,#ffd000 45%,#8f6b00)', colorCss: '#ffd000', stroke: '#241600', strokeWidth: 0.15, animation: 'word-pop', fontWeight: 900, italic: true, hlMode: 'off', textShadowCss: '0 2px 0 #8f6b00, 0 5px 12px rgba(0,0,0,0.7)', bunnys: true }),
-  css({ id: 'pink-reach', name: 'Pink Reach', category: 'Bunnys Originals', fill: '#ffffff', colorCss: '#ffffff', animation: 'bounce', fontWeight: 400, hlMode: 'keywords', hl: '#ff2e7e', textShadowCss: '0 3px 8px rgba(0,0,0,0.75)', bunnys: true }),
-  css({ id: 'money-gold', name: 'Money Gold', category: 'Bunnys Originals', fill: '#ffffff', colorCss: '#ffffff', animation: 'word-pop', fontWeight: 900, hlMode: 'keywords', hl: '#f5c542', shadowColor: '#f5b700', shadowBlur: 12, textShadowCss: '0 0 14px rgba(245,181,0,0.5), 0 2px 5px rgba(0,0,0,0.8)', bunnys: true }),
-  css({ id: 'documentary-green', name: 'Documentary Green', category: 'Bunnys Originals', fill: '#ffffff', colorCss: '#ffffff', animation: 'slide-up', fontWeight: 800, hlMode: 'keywords', hl: '#39e75f', textShadowCss: '0 2px 6px rgba(0,0,0,0.8)', bunnys: true }),
-  css({ id: 'word-reveal', name: 'Word Reveal', category: 'Bunnys Originals', fill: '#ffffff', colorCss: '#ffffff', stroke: 'rgba(0,0,0,0.8)', strokeWidth: 0.13, animation: 'word-pop', fontWeight: 800, hlMode: 'active', hl: '#ffffff', unspokenDim: 0.18, textShadowCss: '0 2px 6px rgba(0,0,0,0.85)', bunnys: true }),
-  css({ id: 'red-word-box', name: 'Red Word Box', category: 'Bunnys Originals', fill: '#ffffff', colorCss: '#ffffff', animation: 'word-pop', fontWeight: 800, backdrop: 'pill', backdropColor: '#ff1f56', backgroundCss: '#ff1f56', hlMode: 'off', bunnys: true }),
-  css({ id: 'violet-pill', name: 'Violet Pill', category: 'Bunnys Originals', fill: '#ffffff', colorCss: '#ffffff', animation: 'word-pop', fontWeight: 800, backdrop: 'pill', backdropColor: '#6a2bff', backgroundCss: '#6a2bff', hlMode: 'off', bunnys: true }),
-  css({ id: 'letter-slam', name: 'Letter Slam', category: 'Bunnys Originals', fill: '#ffffff', colorCss: '#ffffff', animation: 'slam', fontWeight: 400, hlMode: 'keywords', hl: '#ff1a1a', shadowColor: '#000000', shadowBlur: 8, textShadowCss: '0 4px 0 rgba(0,0,0,0.9), 0 8px 18px rgba(0,0,0,0.7)', bunnys: true }),
-  css({ id: 'gold-luxe-3d', name: 'Gold Luxe 3D', category: 'Bunnys Originals', fill: '#e8b24a', fillGradient: ['#fff6c2', '#c68a1e'], gradientCss: 'linear-gradient(180deg,#fff6c2,#ffd964 40%,#c68a1e 65%,#ffedad)', colorCss: '#e8b24a', stroke: '#3b2406', strokeWidth: 0.13, animation: 'word-pop', fontWeight: 800, hlMode: 'keywords', hl: '#ffffff', shadowColor: 'rgba(0,0,0,0.85)', shadowBlur: 8, textShadowCss: '0 2px 0 #c68a1e, 0 5px 0 #6e4a08, 0 9px 16px rgba(0,0,0,0.75)', bunnys: true }),
-  css({ id: 'neon-glass', name: 'Neon Glass', category: 'Bunnys Originals', fill: '#e6fdff', fillGradient: ['#e6fdff', '#3f7dff'], gradientCss: 'linear-gradient(180deg,#e6fdff,#8fd3ff 45%,#3f7dff)', colorCss: '#e6fdff', animation: 'fade', fontWeight: 800, shadowColor: '#00e5ff', shadowBlur: 26, hlMode: 'active', hl: '#ffffff', textShadowCss: '0 0 8px #00e5ff, 0 0 30px #00e5ff, 0 0 60px rgba(0,229,255,0.5)', bunnys: true }),
+  css({ id: 'goldsun-glow', name: 'Goldsun Glow', category: 'Studio Signature', fill: '#ffffff', colorCss: '#ffffff', stroke: '#0b0b10', strokeWidth: 0.12, shadowColor: '#7a3cff', shadowBlur: 18, animation: 'word-pop', fontWeight: 800, hlMode: 'active', hl: '#ffa53d', textShadowCss: '0 0 18px #7a3cff, 0 2px 4px rgba(0,0,0,0.8)' }),
+  css({ id: 'blockcap-bold', name: 'Blockcap Bold', category: 'Studio Signature', fill: '#ffe94d', colorCss: '#ffe94d', stroke: '#000000', strokeWidth: 0.17, animation: 'word-pop', fontWeight: 900, uppercase: true, hlMode: 'off', textShadowCss: '0 4px 0 #000, 0 8px 16px rgba(0,0,0,0.6)' }),
+  css({ id: 'jade-plate', name: 'Jade Plate', category: 'Studio Signature', fill: '#ffffff', colorCss: '#ffffff', animation: 'word-pop', fontWeight: 700, backdrop: 'pill', backdropColor: '#1fa86a', backgroundCss: '#1fa86a', hlMode: 'active', hl: '#ffffff' }),
+  css({ id: 'emberline', name: 'Emberline', category: 'Studio Signature', fill: '#ffffff', colorCss: '#ffffff', animation: 'fade', fontWeight: 800, shadowColor: '#ff4d2e', shadowBlur: 24, hlMode: 'off', textShadowCss: '0 0 26px #ff4d2e, 0 0 58px rgba(255,77,46,0.5)' }),
+  css({ id: 'brasslight-3d', name: 'Brasslight 3D', category: 'Studio Signature', fill: '#f0b84d', fillGradient: ['#fff7cf', '#d09a2c'], gradientCss: 'linear-gradient(180deg,#fff7cf,#ffd873 42%,#b8860b 66%,#ffe9a8)', colorCss: '#f0b84d', stroke: '#2e1c04', strokeWidth: 0.14, animation: 'word-pop', fontWeight: 900, italic: true, hlMode: 'off', textShadowCss: '0 2px 0 #b8860b, 0 5px 0 #6b4408, 0 9px 16px rgba(0,0,0,0.72)' }),
+  css({ id: 'rose-keyword', name: 'Rose Keyword', category: 'Studio Signature', fill: '#ffffff', colorCss: '#ffffff', animation: 'bounce', fontWeight: 500, hlMode: 'keywords', hl: '#ff4585', textShadowCss: '0 3px 8px rgba(0,0,0,0.75)' }),
+  css({ id: 'coinpop', name: 'Coinpop', category: 'Studio Signature', fill: '#ffffff', colorCss: '#ffffff', animation: 'word-pop', fontWeight: 800, hlMode: 'keywords', hl: '#ffc94a', shadowColor: '#e0a300', shadowBlur: 12, textShadowCss: '0 0 14px rgba(224,163,0,0.5), 0 2px 5px rgba(0,0,0,0.8)' }),
+  css({ id: 'fieldnote-green', name: 'Fieldnote Green', category: 'Studio Signature', fill: '#ffffff', colorCss: '#ffffff', animation: 'slide-up', fontWeight: 700, hlMode: 'keywords', hl: '#5bcf7a', textShadowCss: '0 2px 6px rgba(0,0,0,0.8)' }),
+  css({ id: 'word-ladder', name: 'Word Ladder', category: 'Studio Signature', fill: '#ffffff', colorCss: '#ffffff', stroke: 'rgba(0,0,0,0.8)', strokeWidth: 0.13, animation: 'word-pop', fontWeight: 800, hlMode: 'active', hl: '#ffffff', unspokenDim: 0.2, textShadowCss: '0 2px 6px rgba(0,0,0,0.85)' }),
+  css({ id: 'brick-plate', name: 'Brick Plate', category: 'Studio Signature', fill: '#ffffff', colorCss: '#ffffff', animation: 'word-pop', fontWeight: 800, backdrop: 'pill', backdropColor: '#d9333f', backgroundCss: '#d9333f', hlMode: 'off' }),
+  css({ id: 'ink-pill', name: 'Ink Pill', category: 'Studio Signature', fill: '#ffffff', colorCss: '#ffffff', animation: 'word-pop', fontWeight: 800, backdrop: 'pill', backdropColor: '#4a3dd4', backgroundCss: '#4a3dd4', hlMode: 'off' }),
+  css({ id: 'heavy-drop', name: 'Heavy Drop', category: 'Studio Signature', fill: '#ffffff', colorCss: '#ffffff', animation: 'slam', fontWeight: 900, uppercase: true, hlMode: 'keywords', hl: '#ff2f2f', shadowColor: '#000000', shadowBlur: 8, textShadowCss: '0 4px 0 rgba(0,0,0,0.9), 0 8px 18px rgba(0,0,0,0.7)' }),
+  css({ id: 'molten-gold-3d', name: 'Molten Gold 3D', category: 'Studio Signature', fill: '#e9a63c', fillGradient: ['#fff6c2', '#c68a1e'], gradientCss: 'linear-gradient(180deg,#fff6c2,#ffd964 40%,#c68a1e 65%,#ffedad)', colorCss: '#e9a63c', stroke: '#3b2406', strokeWidth: 0.13, animation: 'word-pop', fontWeight: 800, hlMode: 'keywords', hl: '#ffffff', shadowColor: 'rgba(0,0,0,0.85)', shadowBlur: 8, textShadowCss: '0 2px 0 #c68a1e, 0 5px 0 #6e4a08, 0 9px 16px rgba(0,0,0,0.75)' }),
+  css({ id: 'arctic-glow', name: 'Arctic Glow', category: 'Studio Signature', fill: '#eafcff', fillGradient: ['#eafcff', '#4d8bff'], gradientCss: 'linear-gradient(180deg,#eafcff,#9ad9ff 45%,#4d8bff)', colorCss: '#eafcff', animation: 'fade', fontWeight: 800, shadowColor: '#22e6ff', shadowBlur: 26, hlMode: 'active', hl: '#ffffff', textShadowCss: '0 0 8px #22e6ff, 0 0 30px #22e6ff, 0 0 60px rgba(34,230,255,0.5)' }),
 ];
 
+export const ALL_CAPTION_STYLES: CaptionStyle[] = [...CAPTION_STYLES, ...EXTENDED_STYLES];
+
 export const CAPTION_STYLE_MAP: Record<string, CaptionStyle> = Object.fromEntries(
-  CAPTION_STYLES.map((s) => [s.id, s]),
+  ALL_CAPTION_STYLES.map((s) => [s.id, s]),
 );
 
 export const STYLE_CATEGORIES: StyleCategory[] = [
@@ -145,7 +160,15 @@ export const STYLE_CATEGORIES: StyleCategory[] = [
   'Typing & Motion',
   'Sinhala Special',
   'Bilingual',
-  'Bunnys Originals',
+  'Studio Signature',
+  'Cinematic',
+  'Lyrics',
+  'Broadcast',
+  'Casual',
+  'Corporate',
+  'Social',
+  'Anime',
+  'Minimal',
 ];
 
 if (CAPTION_STYLES.length < 67) {
@@ -153,4 +176,4 @@ if (CAPTION_STYLES.length < 67) {
   console.warn(`[caption-styles] expected at least 67 styles, registry holds ${CAPTION_STYLES.length}`);
 }
 
-export const STYLE_COUNT = CAPTION_STYLES.length;
+export const STYLE_COUNT = ALL_CAPTION_STYLES.length;

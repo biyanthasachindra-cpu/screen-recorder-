@@ -18,7 +18,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
-import { CAPTION_STYLES, STYLE_CATEGORIES, CAPTION_STYLE_MAP } from '../lib/captions/styles';
+import { ALL_CAPTION_STYLES as CAPTION_STYLES, STYLE_CATEGORIES, CAPTION_STYLE_MAP } from '../lib/captions/styles';
 import { CaptionLine, CaptionStack } from './CaptionPreview';
 import { parseSrt, segmentsFromSrt, buildSrtFromSegments, segmentText } from '../lib/captions/srt';
 import { singlishToSinhala } from '../lib/captions/singlish';

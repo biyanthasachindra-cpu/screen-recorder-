@@ -1,5 +1,5 @@
 // Pure-logic smoke tests — no DOM required. Bundled with esbuild and run under node.
-import { CAPTION_STYLES, CAPTION_STYLE_MAP, STYLE_CATEGORIES } from '../src/lib/captions/styles';
+import { ALL_CAPTION_STYLES as CAPTION_STYLES, CAPTION_STYLE_MAP, STYLE_CATEGORIES } from '../src/lib/captions/styles';
 import { singlishToSinhala } from '../src/lib/captions/singlish';
 import { buildSrtFromSegments, parseSrt, segmentsFromSrt } from '../src/lib/captions/srt';
 import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
@@ -33,10 +33,10 @@ const ok = (name: string, cond: boolean, extra = '') => {
 };
 
 // 1) Caption styles: exactly 53, unique ids, categories all covered
-ok('53+ styles registered (53 core + Bunnys Originals)', CAPTION_STYLES.length >= 53, String(CAPTION_STYLES.length));
+ok('full style catalogue registered (core + extended)', CAPTION_STYLES.length >= 110, String(CAPTION_STYLES.length));
 ok('unique style ids', new Set(CAPTION_STYLES.map((s) => s.id)).size === CAPTION_STYLES.length);
 ok('all style categories represented', STYLE_CATEGORIES.every((c) => CAPTION_STYLES.some((s) => s.category === c)));
-for (const id of ['3d-gold', 'neon-pink', 'glow-gold', 'chrome', 'typing-terminal', 'bunny-sunset', 'hormozi-yellow', 'money-gold', 'letter-slam', 'gold-luxe-3d']) {
+for (const id of ['3d-gold', 'neon-pink', 'glow-gold', 'chrome', 'typing-terminal', 'goldsun-glow', 'blockcap-bold', 'coinpop', 'heavy-drop', 'molten-gold-3d', 'lyr-karaoke-fill', 'cine-letterbox', 'soc-shorts-pop', 'anm-manga-burst', 'min-thin-line']) {
   ok(`style exists: ${id}`, Boolean(CAPTION_STYLE_MAP[id]));
 }
 
