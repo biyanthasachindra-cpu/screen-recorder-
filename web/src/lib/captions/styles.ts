@@ -25,7 +25,8 @@ export type StyleCategory =
   | 'Corporate'
   | 'Social'
   | 'Anime'
-  | 'Minimal';
+  | 'Minimal'
+  | 'Typography';
 
 export interface CaptionStyle {
   id: string;
@@ -49,6 +50,10 @@ export interface CaptionStyle {
   colorCss: string; // text color for CSS preview
   animation: 'none' | 'typing' | 'pop' | 'fade' | 'slide-up' | 'word-pop' | 'flicker' | 'bounce' | 'slam';
   fontWeight: number;
+  fontId?: string; // see lib/captions/fonts.ts — falls back to weight-based default
+  fontItalic?: boolean;
+  tracking?: number; // extra letter spacing in em
+  glow?: { color: string; blur: number }; // outer glow drawn behind the glyphs
   gradientCss?: string; // gradient text for CSS preview (background-clip:text)
   secondaryHint?: boolean; // designed for bilingual second layer
   // Word-highlight modes
@@ -169,6 +174,7 @@ export const STYLE_CATEGORIES: StyleCategory[] = [
   'Social',
   'Anime',
   'Minimal',
+  'Typography',
 ];
 
 if (CAPTION_STYLES.length < 67) {

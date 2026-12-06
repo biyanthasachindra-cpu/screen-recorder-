@@ -9,6 +9,7 @@ import type { CSSProperties } from 'react';
 import type { CaptionSegment, CaptionWord } from '../types';
 import { CAPTION_STYLE_MAP } from '../lib/captions/styles';
 import { captionLayerIndex, captionLayerScale } from '../lib/captions/layers';
+import { cssFontStack } from '../lib/captions/fonts';
 
 export type FontChoice = 'abhaya' | 'noto-sinhala' | 'system';
 
@@ -44,7 +45,8 @@ export function CaptionLine({
   const typedBudget = style.animation === 'typing' ? Math.floor((t - segStart) * cps) : Number.POSITIVE_INFINITY;
 
   let charBudget = typedBudget;
-  const font = captionFontFamily(fontFamily);
+  // A style may pin its own face (Typography set); otherwise use the user's font setting.
+  const font = style.fontId ? cssFontStack(style.fontId) : captionFontFamily(fontFamily);
 
   const wordsToShow: { word: CaptionWord; display: string; active: boolean }[] = [];
   for (const w of seg.words) {
@@ -67,10 +69,10 @@ export function CaptionLine({
   const containerStyle: CSSProperties = {
     fontFamily: font,
     fontWeight: style.fontWeight,
-    fontStyle: style.italic ? 'italic' : 'normal',
+    fontStyle: style.italic || style.fontItalic ? 'italic' : 'normal',
+    letterSpacing: style.tracking ? `${style.tracking}em` : style.letterSpacing ? `${style.letterSpacing}px` : undefined,
     fontSize: `${sizeVw ?? Math.round(2.6 * fontScale * (fontFamily === 'system' ? 1 : 1.06))}vw`,
     textTransform: style.uppercase ? 'uppercase' : 'none',
-    letterSpacing: style.letterSpacing ? `${style.letterSpacing}px` : undefined,
     background: style.backdrop && style.backdrop !== 'none' ? (style.backgroundCss ?? 'rgba(0,0,0,0.75)') : undefined,
     padding: style.backdrop && style.backdrop !== 'none' ? '0.12em 0.55em' : undefined,
     borderRadius: style.backdrop === 'pill' ? 999 : style.backdrop && style.backdrop !== 'none' ? 12 : undefined,

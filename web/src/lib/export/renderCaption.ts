@@ -3,6 +3,7 @@
 
 import { CAPTION_STYLE_MAP, type CaptionStyle } from '../captions/styles';
 import { captionLayerIndex, captionLayerScale } from '../captions/layers';
+import { canvasFontStack } from '../captions/fonts';
 import type { CaptionSegment, CaptionWord } from '../../types';
 
 export interface CaptionDrawOptions {
@@ -68,13 +69,18 @@ export function drawCaptionSegment(
         ? '"Noto Serif Sinhala",serif'
         : 'Inter,system-ui,sans-serif';
   const weight = style.fontWeight;
-  const fontString = `${style.italic ? 'italic ' : ''}${weight} ${fontSize}px ${fontName}`;
+  // Style-level font (Typography set) wins over the global font setting.
+  const styleFamily = style.fontId ? canvasFontStack(style.fontId, weight, Boolean(style.italic || style.fontItalic)) : null;
+  const fontString = styleFamily
+    ? styleFamily.replace('48px', `${fontSize}px`)
+    : `${style.italic ? 'italic ' : ''}${weight} ${fontSize}px ${fontName}`;
 
   ctx.save();
   ctx.font = fontString;
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
-  if (style.letterSpacing) (ctx as any).letterSpacing = `${style.letterSpacing}px`;
+  if (style.tracking) (ctx as any).letterSpacing = `${style.tracking * fontSize}px`;
+  else if (style.letterSpacing) (ctx as any).letterSpacing = `${style.letterSpacing}px`;
 
   // Typing animation budget
   const totalChars = seg.words.reduce((n, w) => n + w.text.length + 1, 0);

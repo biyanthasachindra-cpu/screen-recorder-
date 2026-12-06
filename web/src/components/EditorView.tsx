@@ -66,6 +66,7 @@ import { sampleKeyframes, hasPropertyKeyframes } from '../lib/timeline/keyframes
 import KeyframePanel from './KeyframePanel';
 import { CaptionStack } from './CaptionPreview';
 import { ALL_CAPTION_STYLES as CAPTION_STYLES, STYLE_CATEGORIES } from '../lib/captions/styles';
+import { cssFontStack } from '../lib/captions/fonts';
 import { removeSilences } from '../lib/timeline/silenceCut';
 import { sampleZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { detectScenes, captureFrameAt } from '../lib/fx/sceneDetect';
@@ -2053,6 +2054,9 @@ export default function EditorView() {
                       padding: style.backdrop !== 'none' ? '2px 10px' : undefined,
                       borderRadius: style.backdrop === 'pill' ? 999 : style.backdrop && style.backdrop !== 'none' ? 6 : undefined,
                       fontWeight: style.fontWeight,
+                      fontStyle: style.italic || style.fontItalic ? 'italic' : 'normal',
+                      fontFamily: cssFontStack(style.fontId),
+                      letterSpacing: style.tracking ? `${style.tracking}em` : undefined,
                       textTransform: style.uppercase ? 'uppercase' : 'none',
                     }}
                   >

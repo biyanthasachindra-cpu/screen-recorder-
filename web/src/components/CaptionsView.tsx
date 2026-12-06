@@ -20,6 +20,7 @@ import {
 import { useStudio } from '../state/store';
 import { ALL_CAPTION_STYLES as CAPTION_STYLES, STYLE_CATEGORIES, CAPTION_STYLE_MAP } from '../lib/captions/styles';
 import { CaptionLine, CaptionStack } from './CaptionPreview';
+import { CAPTION_FONTS, FONT_CATEGORIES, cssFontStack } from '../lib/captions/fonts';
 import { parseSrt, segmentsFromSrt, buildSrtFromSegments, segmentText } from '../lib/captions/srt';
 import { singlishToSinhala } from '../lib/captions/singlish';
 import { CAPTION_LAYER_IDS, captionLayerLabel, captionLayerScale, captionLayerIndex, nextFreeLayer } from '../lib/captions/layers';
@@ -55,6 +56,7 @@ export default function CaptionsView() {
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const [t, setT] = useState(0);
+  const [fontPreviewId, setFontPreviewId] = useState<string>('');
   const [playing, setPlaying] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [progress, setProgress] = useState<{ file?: string; pct?: number; status: string } | null>(null);
@@ -629,11 +631,26 @@ export default function CaptionsView() {
               <select
                 value={settings.fontFamily}
                 onChange={(e) => setSettings({ fontFamily: e.target.value as any })}
+                title="Sinhala script font used when a style does not pin its own face"
                 style={{ background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '5px 7px', fontSize: 11 }}
               >
                 <option value="abhaya">Abhaya Libre (FM-Abhaya compatible)</option>
                 <option value="noto-sinhala">Noto Serif Sinhala</option>
                 <option value="system">Inter (Latin)</option>
+              </select>
+              <select
+                value={fontPreviewId}
+                onChange={(e) => setFontPreviewId(e.target.value)}
+                title="Preview the style cards in a specific face"
+                style={{ background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '5px 7px', fontSize: 11 }}
+              >
+                {FONT_CATEGORIES.map((cat) => (
+                  <optgroup key={cat} label={cat}>
+                    {CAPTION_FONTS.filter((f) => f.category === cat).map((f) => (
+                      <option key={f.id} value={f.id}>{f.name}</option>
+                    ))}
+                  </optgroup>
+                ))}
               </select>
               <input
                 type="range" min={0.75} max={1.35} step={0.05} value={settings.captionFontScale}
@@ -669,6 +686,9 @@ export default function CaptionsView() {
                     padding: style.backdrop !== 'none' ? '2px 10px' : undefined,
                     borderRadius: style.backdrop === 'pill' ? 999 : style.backdrop && style.backdrop !== 'none' ? 6 : undefined,
                     fontWeight: style.fontWeight,
+                    fontStyle: style.italic || style.fontItalic ? 'italic' : 'normal',
+                    fontFamily: cssFontStack(style.fontId ?? fontPreviewId),
+                    letterSpacing: style.tracking ? `${style.tracking}em` : undefined,
                     textTransform: style.uppercase ? 'uppercase' : 'none',
                   }}
                 >

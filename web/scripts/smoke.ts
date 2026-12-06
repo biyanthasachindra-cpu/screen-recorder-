@@ -1,5 +1,6 @@
 // Pure-logic smoke tests — no DOM required. Bundled with esbuild and run under node.
 import { ALL_CAPTION_STYLES as CAPTION_STYLES, CAPTION_STYLE_MAP, STYLE_CATEGORIES } from '../src/lib/captions/styles';
+import { CAPTION_FONTS, FONT_CATEGORIES, FONT_MAP, cssFontStack, canvasFontStack, styleFont } from '../src/lib/captions/fonts';
 import { singlishToSinhala } from '../src/lib/captions/singlish';
 import { buildSrtFromSegments, parseSrt, segmentsFromSrt } from '../src/lib/captions/srt';
 import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
@@ -615,6 +616,22 @@ ok('setClipMask clamps on a real clip', maskedClip.clips[0].mask!.feather === 0.
 const fxProject = setAudioEffects(emptyProject('fx'), { denoise: 3, denoiseLowCut: 999, denoiseGateDb: -999 });
 ok('setAudioEffects clamps sliders', fxProject.audioEffects!.denoise === 1 && fxProject.audioEffects!.denoiseLowCut === 300 && fxProject.audioEffects!.denoiseGateDb === -60);
 ok('VOICE_EFFECTS covers the UI list', VOICE_EFFECTS.length >= 10 && VOICE_EFFECTS[0].id === 'none');
+
+// 5m) Font registry + typography styles
+ok('font registry covers 11 licensed families', CAPTION_FONTS.length === 11, String(CAPTION_FONTS.length));
+ok('font ids are unique', new Set(CAPTION_FONTS.map((f) => f.id)).size === CAPTION_FONTS.length);
+ok('every font category is populated', FONT_CATEGORIES.every((c) => CAPTION_FONTS.some((f) => f.category === c)));
+ok('a Sinhala-capable face is registered', CAPTION_FONTS.some((f) => f.sinhala));
+ok('font weights are ascending + non-empty', CAPTION_FONTS.every((f) => f.weights.length > 0 && f.weights.every((w, i) => i === 0 || w > f.weights[i - 1])));
+ok('cssFontStack quotes multi-word families', cssFontStack('playfair-display').startsWith('"Playfair Display"'));
+ok('cssFontStack always ends with a serif fallback', cssFontStack('anton').endsWith('serif'));
+ok('canvasFontStack carries weight + size', canvasFontStack('anton', 400).includes('400 48px'));
+ok('canvasFontStack renders single-word families unquoted', canvasFontStack('anton', 400).includes('Anton'));
+ok('styleFont falls back by weight', styleFont(undefined, 900, true) === 'anton' && styleFont(undefined, 400, false) === 'inter');
+const typographyStyles = CAPTION_STYLES.filter((s) => s.category === 'Typography');
+ok('typography set exists and is large', typographyStyles.length >= 20, String(typographyStyles.length));
+ok('every typography style pins a registered font', typographyStyles.every((s) => s.fontId && FONT_MAP[s.fontId]));
+ok('every registered font is used by at least one style', CAPTION_FONTS.every((f) => typographyStyles.some((s) => s.fontId === f.id)));
 
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 

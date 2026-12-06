@@ -34,10 +34,27 @@ Provenance rules for this repository:
 
 ### Fonts
 
-Sinhala typography uses **Abhaya Libre** (SIL Open Font License 1.1) and
-**Noto Serif Sinhala** (SIL Open Font License 1.1). UI text uses the system
-font stack (Inter where installed). No fonts from third-party style packs are
-bundled.
+All caption fonts are self-hosted through `@fontsource/*` (Google Fonts
+distribution), each under the **SIL Open Font License 1.1**. They are bundled
+with the build — no font CDN is contacted at runtime.
+
+| Family | Package | Weights | Category |
+|---|---|---|---|
+| Anton | `@fontsource/anton` | 400 | Impact |
+| Bebas Neue | `@fontsource/bebas-neue` | 400 | Impact |
+| Archivo Black | `@fontsource/archivo-black` | 400 | Impact |
+| Oswald | `@fontsource/oswald` | 300 / 500 / 700 | Impact |
+| Montserrat | `@fontsource/montserrat` | 400 / 700 / 900 | Sans |
+| Inter | `@fontsource/inter` | 400 / 600 | Sans |
+| Poppins | `@fontsource/poppins` | 700 / 800 | Sans |
+| Playfair Display | `@fontsource/playfair-display` | 400 / 500 | Serif |
+| Pacifico | `@fontsource/pacifico` | 400 | Script |
+| Caveat | `@fontsource/caveat` | 500 / 700 | Script |
+| Noto Sans Sinhala | `@fontsource/noto-sans-sinhala` | 400 / 700 | Sinhala |
+
+**Abhaya Libre** (OFL-1.1) and **Noto Serif Sinhala** (OFL-1.1) remain the
+defaults for Sinhala script and FM-Abhaya SRT compatibility. No fonts from
+third-party style packs are bundled, and no font is loaded from a CDN.
 
 ---
 

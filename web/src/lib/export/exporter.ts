@@ -250,6 +250,15 @@ export async function exportVideo(
     : [];
 
   onProgress?.({ phase: 'preparing', progress: 0, elapsedSec: 0 });
+  // Caption burn-in needs the real webfonts, otherwise the first frames render
+  // in a fallback serif and the video is inconsistent with the preview.
+  if (settings.burnCaptions && typeof document !== 'undefined' && document.fonts?.ready) {
+    try {
+      await document.fonts.ready;
+    } catch {
+      /* font loading failed — export continues with fallbacks */
+    }
+  }
   // Pre-decode GIF overlays so frame selection during render is cache-only
   try {
     await prefetchOverlayGifs(project.overlays ?? []);
