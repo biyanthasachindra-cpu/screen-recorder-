@@ -12,6 +12,8 @@ import type { CaptionStyle } from './styles';
 const s = (v: CaptionStyle): CaptionStyle => v;
 
 export const EXTENDED_STYLES: CaptionStyle[] = [
+  // ── Impact & Motion — built in ./impactStyles.ts ─────────────────────────────
+
   // ── Cinematic (6) ───────────────────────────────────────────────────────────
   s({ id: 'cine-letterbox', name: 'Letterbox', category: 'Cinematic', fill: '#f7f7f5', colorCss: '#f7f7f5', animation: 'fade', fontWeight: 500, letterSpacing: 1.5, backdrop: 'fullbar', backdropColor: 'rgba(0,0,0,0.9)', backgroundCss: 'rgba(0,0,0,0.9)', textShadowCss: '0 1px 3px rgba(0,0,0,0.9)' }),
   s({ id: 'cine-grain-gold', name: 'Grain Gold', category: 'Cinematic', fill: '#e8cf9a', colorCss: '#e8cf9a', animation: 'fade', fontWeight: 400, letterSpacing: 2, textShadowCss: '0 2px 10px rgba(0,0,0,0.85), 0 0 24px rgba(232,207,154,0.25)' }),

@@ -7,6 +7,7 @@
 // (see styles.css `cap-*`) and (b) canvas paint parameters used by the export renderer.
 
 import { EXTENDED_STYLES } from './stylesExtended';
+import { IMPACT_STYLES } from './impactStyles';
 
 export type StyleCategory =
   | 'Essential'
@@ -26,7 +27,34 @@ export type StyleCategory =
   | 'Social'
   | 'Anime'
   | 'Minimal'
-  | 'Typography';
+  | 'Typography'
+  | 'Impact & Motion';
+
+/** Line-level effect parameters shared by the canvas burner and the preview. */
+export interface CaptionFx {
+  maxWordsPerLine?: number; // force a words-per-line count (stacked looks)
+  maxCharsPerLine?: number;
+  lineColors?: string[]; // per-line palette, cycled
+  lineFonts?: string[]; // per-line font ids, cycled (see fonts.ts)
+  lineItalics?: boolean[];
+  lineGap?: number; // line height in em, default 1.12
+  tilt?: number; // degrees per line
+  tiltAlternate?: boolean;
+  ghosts?: number; // echo copies drawn behind the text
+  ghostGap?: number; // offset per copy, in em
+  ghostDirection?: 'right' | 'up' | 'down' | 'stack';
+  ghostOpacity?: number;
+  ghostBlur?: number;
+  ghostBlurStep?: number;
+  ghostActiveOnly?: boolean; // only echo the currently spoken word
+  sweepSpeed?: number; // light-sweep cycles per second (0 = off)
+  sweepWidth?: number; // band width in em
+  sweepColor?: string;
+  strike?: boolean; // strike-through on the active line
+  strikeColor?: string;
+  underlineScript?: boolean; // flowing underline under the word
+  underlineColor?: string;
+}
 
 export interface CaptionStyle {
   id: string;
@@ -54,6 +82,7 @@ export interface CaptionStyle {
   fontItalic?: boolean;
   tracking?: number; // extra letter spacing in em
   glow?: { color: string; blur: number }; // outer glow drawn behind the glyphs
+  fx?: CaptionFx; // line-effects block (see lib/captions/fx.ts)
   gradientCss?: string; // gradient text for CSS preview (background-clip:text)
   secondaryHint?: boolean; // designed for bilingual second layer
   // Word-highlight modes
@@ -150,7 +179,7 @@ export const CAPTION_STYLES: CaptionStyle[] = [
   css({ id: 'arctic-glow', name: 'Arctic Glow', category: 'Studio Signature', fill: '#eafcff', fillGradient: ['#eafcff', '#4d8bff'], gradientCss: 'linear-gradient(180deg,#eafcff,#9ad9ff 45%,#4d8bff)', colorCss: '#eafcff', animation: 'fade', fontWeight: 800, shadowColor: '#22e6ff', shadowBlur: 26, hlMode: 'active', hl: '#ffffff', textShadowCss: '0 0 8px #22e6ff, 0 0 30px #22e6ff, 0 0 60px rgba(34,230,255,0.5)' }),
 ];
 
-export const ALL_CAPTION_STYLES: CaptionStyle[] = [...CAPTION_STYLES, ...EXTENDED_STYLES];
+export const ALL_CAPTION_STYLES: CaptionStyle[] = [...CAPTION_STYLES, ...EXTENDED_STYLES, ...IMPACT_STYLES];
 
 export const CAPTION_STYLE_MAP: Record<string, CaptionStyle> = Object.fromEntries(
   ALL_CAPTION_STYLES.map((s) => [s.id, s]),
@@ -175,6 +204,7 @@ export const STYLE_CATEGORIES: StyleCategory[] = [
   'Anime',
   'Minimal',
   'Typography',
+  'Impact & Motion',
 ];
 
 if (CAPTION_STYLES.length < 67) {

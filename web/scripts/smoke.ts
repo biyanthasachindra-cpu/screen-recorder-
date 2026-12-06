@@ -1,6 +1,7 @@
 // Pure-logic smoke tests — no DOM required. Bundled with esbuild and run under node.
 import { ALL_CAPTION_STYLES as CAPTION_STYLES, CAPTION_STYLE_MAP, STYLE_CATEGORIES } from '../src/lib/captions/styles';
 import { CAPTION_FONTS, FONT_CATEGORIES, FONT_MAP, cssFontStack, canvasFontStack, styleFont } from '../src/lib/captions/fonts';
+import { groupLines, lineColor, lineTilt, ghostCopies, sweepPhase, lineFont } from '../src/lib/captions/fx';
 import { singlishToSinhala } from '../src/lib/captions/singlish';
 import { buildSrtFromSegments, parseSrt, segmentsFromSrt } from '../src/lib/captions/srt';
 import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
@@ -632,6 +633,29 @@ const typographyStyles = CAPTION_STYLES.filter((s) => s.category === 'Typography
 ok('typography set exists and is large', typographyStyles.length >= 20, String(typographyStyles.length));
 ok('every typography style pins a registered font', typographyStyles.every((s) => s.fontId && FONT_MAP[s.fontId]));
 ok('every registered font is used by at least one style', CAPTION_FONTS.every((f) => typographyStyles.some((s) => s.fontId === f.id)));
+
+// 5n) Impact & Motion set + line-effect engine
+const mkCapWord = (text: string, start = 0, end = 1) => ({ id: text, text, start, end, confidence: 1 });
+const four = [mkCapWord('place'), mkCapWord('lyrics'), mkCapWord('here'), mkCapWord('now')];
+ok('groupLines honours forced words-per-line', groupLines(four, { maxWordsPerLine: 1 }).length === 4);
+ok('groupLines falls back to char wrapping', groupLines(four, undefined).length === 1);
+ok('groupLines mixes cap and char limits', groupLines([mkCapWord('a'), mkCapWord('bb'), mkCapWord('ccc')], { maxWordsPerLine: 2, maxCharsPerLine: 5 }).length === 2);
+ok('lineColor cycles the palette', lineColor({ lineColors: ['#1', '#2', '#3'] }, 4, '#x') === '#2');
+ok('lineColor falls back when no palette', lineColor(undefined, 0, '#fb') === '#fb');
+ok('lineFont cycles per line', lineFont({ lineFonts: ['anton', 'pacifico'] }, 3, 'inter') === 'pacifico');
+ok('lineTilt alternates sign', lineTilt({ tilt: 6 }, 0) === -6 && lineTilt({ tilt: 6 }, 1) === 6);
+const ghosts = ghostCopies({ ghosts: 3, ghostGap: 0.1, ghostDirection: 'right', ghostOpacity: 0.3 });
+ok('ghost echo fades outward', ghosts.length === 3 && ghosts[0].alpha > ghosts[2].alpha);
+ok('ghost echo offsets step outward', Math.abs(ghosts[1].dx - 0.2) < 1e-9 && ghosts[1].dy === 0);
+ok('ghost stack direction moves up', ghostCopies({ ghosts: 2, ghostDirection: 'stack' })[0].dy < 0);
+ok('sweep phase is periodic', Math.abs(sweepPhase({ sweepSpeed: 1 }, 0.25, 0) - 0.25) < 1e-9);
+ok('sweep is off without a speed', sweepPhase({}, 1, 0) === 0);
+const impact = CAPTION_STYLES.filter((s) => s.category === 'Impact & Motion');
+ok('impact set has 22+ looks', impact.length >= 22, String(impact.length));
+ok('every impact look has an fx block', impact.every((s) => Boolean(s.fx)));
+ok('impact looks use forced line counts or effects', impact.every((s) => Boolean(s.fx && (s.fx.maxWordsPerLine || s.fx.ghosts || s.fx.sweepSpeed || s.fx.strike || s.fx.underlineScript))));
+ok('impact looks pin a registered font', impact.every((s) => s.fontId && FONT_MAP[s.fontId]));
+ok('per-line font palettes reference registered fonts', impact.every((s) => (s.fx?.lineFonts ?? []).every((f) => FONT_MAP[f])));
 
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 

@@ -10,6 +10,7 @@ import type { CaptionSegment, CaptionWord } from '../types';
 import { CAPTION_STYLE_MAP } from '../lib/captions/styles';
 import { captionLayerIndex, captionLayerScale } from '../lib/captions/layers';
 import { cssFontStack } from '../lib/captions/fonts';
+import { groupLines, lineColor, lineFont, lineItalic, lineTilt, sweepPhase, ghostCopies } from '../lib/captions/fx';
 
 export type FontChoice = 'abhaya' | 'noto-sinhala' | 'system';
 
@@ -77,6 +78,83 @@ export function CaptionLine({
     padding: style.backdrop && style.backdrop !== 'none' ? '0.12em 0.55em' : undefined,
     borderRadius: style.backdrop === 'pill' ? 999 : style.backdrop && style.backdrop !== 'none' ? 12 : undefined,
   };
+
+  // ── Impact & Motion: the preview mirrors the canvas burner's line model.
+  if (style.fx) {
+    const fx = style.fx;
+    const lines = groupLines(seg.words, fx);
+    return (
+      <div className="cap-line sinhala" style={{ ...containerStyle, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: `${((fx.lineGap ?? 1.12) - 1) * 1.2}em`, lineHeight: fx.lineGap ?? 1.12 }}>
+        {lines.map((lineWords, li) => {
+          const tilt = lineTilt(fx, li);
+          const colour = lineColor(fx, li, style.colorCss || '#ffffff');
+          const fid = lineFont(fx, li, style.fontId);
+          const italic = lineItalic(fx, li, Boolean(style.italic || style.fontItalic));
+          const ghosts = ghostCopies(fx);
+          const sweep = fx.sweepSpeed ? sweepPhase(fx, t, li) : -1;
+          return (
+            <div
+              key={li}
+              style={{
+                transform: tilt ? `rotate(${tilt}deg)` : undefined,
+                fontFamily: cssFontStack(fid),
+                fontStyle: italic ? 'italic' : 'normal',
+                color: colour,
+                WebkitTextFillColor: colour,
+                textShadow: style.glow ? `0 0 18px ${style.glow.color}` : style.textShadowCss,
+                position: 'relative',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {/* ghost echoes behind the line */}
+              {ghosts.map((g, gi) => (
+                <span
+                  key={gi}
+                  aria-hidden
+                  style={{
+                    position: 'absolute', left: 0, top: 0, opacity: g.alpha, color: colour,
+                    WebkitTextFillColor: colour, transform: `translate(${g.dx}em, ${g.dy}em)`,
+                    filter: g.blur ? `blur(${g.blur * 0.5}px)` : undefined, pointerEvents: 'none',
+                  }}
+                >
+                  {lineWords.map((w) => w.text).join(' ')}
+                </span>
+              ))}
+              {/* light sweep band clipped to the text */}
+              {sweep >= 0 && (
+                <span
+                  aria-hidden
+                  style={{
+                    position: 'absolute', inset: 0, pointerEvents: 'none',
+                    background: `linear-gradient(90deg, transparent ${Math.max(0, sweep * 120 - 22)}%, ${fx.sweepColor ?? 'rgba(255,255,255,0.8)'} ${Math.min(100, sweep * 120)}%, transparent ${Math.min(100, sweep * 120 + 22)}%)`,
+                    WebkitBackgroundClip: 'text', backgroundClip: 'text',
+                    WebkitTextFillColor: 'transparent', color: 'transparent',
+                  }}
+                >
+                  {lineWords.map((w) => w.text).join(' ')}
+                </span>
+              )}
+              <span style={{ position: 'relative' }}>
+                {lineWords.map((w, wi) => (
+                  <span
+                    key={w.id ?? wi}
+                    style={{
+                      display: 'inline-block', marginRight: '0.24em',
+                      textDecoration: fx.strike ? 'line-through' : undefined,
+                      textDecorationColor: fx.strikeColor,
+                      borderBottom: fx.underlineScript ? `0.055em solid ${fx.underlineColor ?? colour}` : undefined,
+                    }}
+                  >
+                    {w.text}
+                  </span>
+                ))}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
 
   return (
     <div className="cap-line sinhala" style={containerStyle}>

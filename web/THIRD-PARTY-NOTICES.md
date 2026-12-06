@@ -80,6 +80,13 @@ conversion nor re-implementation from those files is performed here.
 
 ## Caption style catalogue
 
+The `Impact & Motion` category (23 looks) uses a small effect engine
+(`web/src/lib/captions/fx.ts`) implementing generic motion-graphics techniques —
+ghost/echo stacking, light sweeps, per-line colour palettes, tilts,
+strike-throughs and script underlines. These are conventional techniques,
+implemented from scratch for this project.
+
+
 All 121 styles in `web/src/lib/captions/styles.ts` and
 `web/src/lib/captions/stylesExtended.ts` are original designs authored for this
 studio. They are described by visual parameters (colour, stroke width, shadow
