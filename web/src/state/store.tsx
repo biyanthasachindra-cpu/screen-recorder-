@@ -76,6 +76,7 @@ const defaultExport: ExportSettings = {
   shadow: 0.5,
   aspect: '16:9' as const,
   motionBlur: 0,
+  sharpen: 0,
 };
 
 const initialState: StudioState = {

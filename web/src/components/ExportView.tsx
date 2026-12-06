@@ -337,6 +337,7 @@ export default function ExportView() {
             { key: 'videoPadding', label: 'Padding', max: 0.18, fmt: (v: number) => `${Math.round(v * 100)}%` },
             { key: 'cornerRadius', label: 'Corners', max: 0.09, fmt: (v: number) => `${Math.round(v * 100)}%` },
             { key: 'shadow', label: 'Shadow', max: 1, fmt: (v: number) => `${Math.round(v * 100)}%` },
+            { key: 'sharpen', label: 'Detail', max: 1, fmt: (v: number) => `${Math.round(v * 100)}%` },
           ] as const).map((row) => (
             <label key={row.key} style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 9, fontSize: 11 }} className="dim">
               <span style={{ width: 58 }}>{row.label}</span>
@@ -349,7 +350,7 @@ export default function ExportView() {
                 onChange={(e) => setExportSettings({ [row.key]: Number(e.target.value) } as Partial<ExportSettings>)}
                 style={{ flex: 1 }}
               />
-              <span style={{ fontVariantNumeric: 'tabular-nums', width: 38, textAlign: 'right' }}>{row.fmt(exportSettings[row.key])}</span>
+              <span style={{ fontVariantNumeric: 'tabular-nums', width: 38, textAlign: 'right' }}>{row.fmt((exportSettings[row.key] as number | undefined) ?? 0)}</span>
             </label>
           ))}
         </div>

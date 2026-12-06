@@ -28,6 +28,15 @@ import { addTrackItem, moveTrackItemToTrack, setTrackFlag, itemsAt, splitTrackIt
 import { SPLIT_LAYOUTS, splitRects } from '../src/lib/fx/splitScreen';
 import { newAdjustmentLayer, adjustmentFilterCss, adjustmentTint, activeAdjustments } from '../src/lib/fx/adjust';
 import { addAdjustment, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot } from '../src/lib/timeline/project';
+import { MOSAIC_STYLES, newMosaicRegion, mosaicCss } from '../src/lib/fx/mosaic';
+import { newMotionFx, motionEnvelope, sampleMotionFx, sampleMotionFxStack, motionFxCss } from '../src/lib/fx/motionFx';
+import { newCutout, CUTOUT_PRESETS, cutoutBackdropCss } from '../src/lib/fx/cutout';
+import { STORY_PRESETS, storyFromPreset, buildStoryProject, storySummary, storyDuration } from '../src/lib/timeline/story';
+import { MUSIC_TRACKS } from '../src/lib/audio/music';
+import { hasSharpen, applySharpen } from '../src/lib/fx/sharpen';
+import { kenBurnsScale } from '../src/lib/export/trackRender';
+import { SFX_LIBRARY } from '../src/lib/audio/sfx';
+import { addMosaicRegion, removeMosaicRegion } from '../src/lib/timeline/project';
 import { setChromaKey } from '../src/lib/timeline/project';
 import { pcm16ToFloat32, base64ToBytes, GEMINI_VOICES, TTS_SAMPLE_RATE } from '../src/lib/audio/tts';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
@@ -722,6 +731,56 @@ ok('adjustment filter string reflects brightness', adjustmentFilterCss({ ...adjP
 ok('activeAdjustments respects the time window', activeAdjustments(adjPr, 2).length === 1 && activeAdjustments(adjPr, 5).length === 0);
 ok('temperature produces a tint wash', adjustmentTint({ ...adjPr.adjustments![0], temperature: 0.5 })?.startsWith('rgba(255,154,66') === true && adjustmentTint(adjPr.adjustments![0]) === null);
 ok('updateAdjustment patches, removeAdjustment clears', (() => { const up = updateAdjustment(adjPr, adjPr.adjustments![0].id, { saturation: 30 }); const removed = removeAdjustment(adjPr, adjPr.adjustments![0].id); return up.adjustments![0].saturation === 30 && removed.adjustments!.length === 0; })());
+
+// 5s) VN batch — mosaic, motion FX, cutout, stories, media library
+ok('mosaic styles cover blur/pixel/hex/triangle', MOSAIC_STYLES.length === 4 && MOSAIC_STYLES.some((s) => s.id === 'hex'));
+const mosRegion = newMosaicRegion();
+ok('new mosaic patch is centred and boxed', mosRegion.x === 0.5 && mosRegion.width > 0 && mosRegion.height > 0);
+ok('mosaic css positions the patch in percent', String(mosaicCss(mosRegion).left).endsWith('%') && String(mosaicCss(mosRegion).width).endsWith('%'));
+const mosProject = addMosaicRegion(
+  { ...emptyProject('mos'), clips: [{ id: 'clip-1', name: 'c', sourceUrl: 'blob:x', sourceStart: 0, sourceEnd: 5, timelineStart: 0 }] },
+  'clip-1',
+  mosRegion,
+);
+ok('addMosaicRegion attaches a patch', (mosProject.clips.find((c) => c.id === 'clip-1')?.mosaic ?? []).length === 1);
+ok('removeMosaicRegion clears it again', (removeMosaicRegion(mosProject, 'clip-1', mosRegion.id).clips[0].mosaic ?? []).length === 0);
+
+const mv = newMotionFx(1, 3, 'shake');
+ok('motion fx window clamps to at least 0.2s', mv.end - mv.start >= 0.2);
+ok('motion envelope is 0 at the edges and 1 in the middle', motionEnvelope(mv, 1) === 0 && motionEnvelope(mv, 2) > 0.99 && motionEnvelope(mv, 3) === 0);
+const zoomFx = newMotionFx(0, 4, 'zoom');
+ok('zoom fx peaks mid-window', sampleMotionFx(zoomFx, 2).scale > sampleMotionFx(zoomFx, 0.4).scale);
+const spinFx = { ...newMotionFx(0, 4, 'spin'), fade: 0 };
+ok('spin fx rotates over the window', Math.abs(sampleMotionFx(spinFx, 4).rotate) > Math.abs(sampleMotionFx(spinFx, 1).rotate));
+const shakeFx = { ...newMotionFx(0, 4, 'shake'), fade: 0 };
+ok('shake fx stays inside a few percent', Math.abs(sampleMotionFx(shakeFx, 1.3).dx) < 0.03);
+ok('motion stack multiplies scale', sampleMotionFxStack([zoomFx, zoomFx], 2).scale > sampleMotionFx(zoomFx, 2).scale);
+ok('motion css emits a transform', motionFxCss(sampleMotionFx(zoomFx, 2)).includes('scale('));
+ok('idle motion css is none', motionFxCss({ scale: 1, dx: 0, dy: 0, rotate: 0 }) === 'none');
+
+const cutoutCfg = newCutout();
+ok('new cutout defaults to a gradient backdrop', cutoutCfg.backdropStyle === 'gradient' && cutoutCfg.opacity === 1);
+ok('cutout css renders a gradient', String(cutoutBackdropCss(cutoutCfg).background).includes('linear-gradient'));
+ok('cutout blur css uses backdrop-filter', Boolean(cutoutBackdropCss({ ...cutoutCfg, backdropStyle: 'blur' }).backdropFilter));
+ok('cutout presets offer solid/gradient/blur', new Set(CUTOUT_PRESETS.map((p) => p.style)).size === 3);
+
+const plan = storyFromPreset('vlog', 'Trip');
+ok('story preset builds sections', plan.sections.length === 4 && plan.presetId === 'vlog');
+ok('story summary mentions sections and beats', storySummary(plan).includes('section') && storySummary(plan).includes('beat'));
+ok('story duration grows with titles', storyDuration({ ...plan, showSectionTitles: true }) > storyDuration({ ...plan, showSectionTitles: false }));
+const built = buildStoryProject(emptyProject('story'), plan);
+ok('story build creates placeholder clips', built.project.duration > 0 && built.beatsPlaced === 8);
+ok('story build adds section titles as captions', built.titlesPlaced === 4 && built.project.captions.length === 4);
+ok('story build marks section boundaries', built.markers.length === 4 && built.markers.every((m, i) => i === 0 || m > built.markers[i - 1]));
+
+ok('music library grew to 10 tracks', MUSIC_TRACKS.length === 10 && new Set(MUSIC_TRACKS.map((m) => m.id)).size === 10);
+ok('sfx library grew to 20 one-shots', SFX_LIBRARY.length === 20 && new Set(SFX_LIBRARY.map((s) => s.id)).size === 20);
+
+// 5t) Sharpen pass + image lane items
+ok('hasSharpen is off at zero', !hasSharpen({ sharpen: 0 } as never) && hasSharpen({ sharpen: 0.4 } as never));
+ok('applySharpen no-ops on an empty amount', applySharpen({} as never, 0, 32, 32) === false);
+ok('ken burns scale grows across the item', kenBurnsScale({ start: 0, end: 4, kenBurns: 0.4 } as never, 0) === 1 && kenBurnsScale({ start: 0, end: 4, kenBurns: 0.4 } as never, 4) > 1.3);
+ok('ken burns is identity without an amount', kenBurnsScale({ start: 0, end: 4 } as never, 2) === 1);
 
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 

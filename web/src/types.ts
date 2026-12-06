@@ -138,7 +138,66 @@ export interface VideoClip {
   reframeFocus?: number; // 0..1 horizontal focus when the output aspect is narrower (auto reframe)
   mask?: ClipMask | null; // shape mask (preview + export use the same path)
   stabilize?: Stabilization | null; // motion track metadata (knots live in the runtime cache)
+  mosaic?: MosaicRegion[] | null; // blur / pixelate / hex / triangle privacy regions (VN-style)
+  motionFx?: MotionFx[] | null; // timed motion effects (zoom / shake / spin / pulse ...)
+  cutout?: CutoutSettings | null; // person cutout: seamless backdrop or transparent subject
 }
+
+export type MosaicStyle = 'blur' | 'pixel' | 'hex' | 'triangle';
+
+/** A free-form mosaic / blur patch that tracks a part of the frame. */
+export interface MosaicRegion {
+  id: string;
+  style: MosaicStyle;
+  x: number; // 0..1 centre
+  y: number;
+  width: number; // 0..1 of frame width
+  height: number;
+  rotation: number; // degrees
+  /** 0..1 — blur radius / pixel cell size / pattern density. */
+  strength: number;
+  feather: number; // 0..0.5 soft edge
+  /** Optional auto-tracking: follow the dominant motion of the clip. */
+  track?: boolean;
+}
+
+export type MotionFxKind = 'zoom' | 'shake' | 'spin' | 'pulse' | 'swing' | 'wobble' | 'bounce' | 'slide';
+
+/** A motion effect that plays for [start, end] seconds of the clip. */
+export interface MotionFx {
+  id: string;
+  kind: MotionFxKind;
+  start: number; // timeline seconds
+  end: number;
+  /** 0..1 effect amount (zoom depth, shake pixels, spin turns...). */
+  amount: number;
+  /** Cycles per second for rhythmic effects (pulse, wobble, bounce). */
+  frequency: number;
+  /** 0..1 how much the effect fades in/out at its edges. */
+  fade: number;
+}
+
+/** VN Cutout: separate the person from the background in-clip. */
+export interface CutoutSettings {
+  /** 'backdrop' keeps the person and swaps the background. */
+  mode: 'backdrop';
+  /** 'solid' = flat colour · 'blur' = blur the original background ·
+   *  'gradient' = studio gradient (uses `background` + `background2`). */
+  backdropStyle: 'solid' | 'blur' | 'gradient';
+  background: string; // hex — solid fill or gradient start
+  background2: string; // hex — gradient end
+  blurBackdrop: number; // 0..1 blur strength of the original background
+  feather: number; // 0..1 mask softness
+  opacity: number; // 0..1 subject opacity
+}
+
+/** Sticker / GIF with an optional soft body-follow halo (VN "Body FX"). */
+export interface StickerGlow {
+  color: string;
+  width: number; // 0..1 relative halo width
+  pulse: number; // 0..1 breathing amount
+}
+
 
 export type VoiceEffectId = 'none' | 'deep' | 'chipmunk' | 'robot' | 'echo' | 'phone' | 'radio' | 'whisper' | 'villain' | 'cave';
 
@@ -267,6 +326,7 @@ export interface TimedOverlay {
   flipH?: boolean;
   opacity?: number; // 0..1, defaults 1
   keyframes?: PropertyKeyframe[]; // animated x/y/scale/rotation/opacity
+  glow?: StickerGlow | null; // soft halo that follows the sticker (body-fx look)
 }
 
 export interface PipClip {
@@ -300,6 +360,10 @@ export interface TrackItem {
   offsetY: number;
   opacity: number; // 0..1
   muted: boolean;
+  /** Item is a still image rather than a video. */
+  isImage?: boolean;
+  /** Ken Burns: 0..1 zoom drift across the item (stills only). */
+  kenBurns?: number;
 }
 
 export interface TimelineTrack {
@@ -411,8 +475,9 @@ export interface ExportSettings {
   secondaryLayer: boolean;
   audioBitrate: number;
   includeSfx: boolean;
-  music: 'none' | 'colombo-nights' | 'tropical-drift' | 'rising-waves';
+  music: 'none' | import('./lib/audio/music').MusicTrackId;
   musicGain: number;
+  sharpen?: number; // 0..1 unsharp-mask / upscale pass on the program frame
   background: 'blur' | 'sunset' | 'ocean' | 'studio' | 'light' | 'black' | 'custom';
   backgroundColor: string; // used when background === 'custom'
   videoPadding: number;   // 0..0.18 fraction shrunk from the frame edges

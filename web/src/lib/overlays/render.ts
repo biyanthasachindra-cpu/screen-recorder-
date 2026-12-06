@@ -101,6 +101,22 @@ export async function drawOverlays(
     const cy = ey * frameH;
     const size = Math.max(8, escale * OVERLAY_BASE_FRAC * base);
 
+    // Body-glow halo: a soft radial bloom behind the sticker (VN Body FX look).
+    if (overlay.glow) {
+      const g = overlay.glow;
+      const halo = size * (1.1 + g.width * 1.6);
+      const pulse = 1 + Math.sin((t - overlay.start) * Math.PI * 2 * 0.8) * 0.12 * g.pulse;
+      const grad = ctx.createRadialGradient(cx, cy, size * 0.28, cx, cy, (halo / 2) * pulse);
+      const rgb = hexToRgb(g.color);
+      grad.addColorStop(0, `rgba(${rgb},${0.55 * opacity})`);
+      grad.addColorStop(0.55, `rgba(${rgb},${0.22 * opacity})`);
+      grad.addColorStop(1, `rgba(${rgb},0)`);
+      ctx.save();
+      ctx.fillStyle = grad;
+      ctx.fillRect(cx - halo, cy - halo, halo * 2, halo * 2);
+      ctx.restore();
+    }
+
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate((prot * Math.PI) / 180);
@@ -134,4 +150,12 @@ export async function drawOverlays(
     }
     ctx.restore();
   }
+}
+
+function hexToRgb(hex: string): string {
+  const h = hex.replace('#', '');
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h.padEnd(6, '0');
+  const n = parseInt(full.slice(0, 6), 16);
+  if (Number.isNaN(n)) return '255,255,255';
+  return `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
 }

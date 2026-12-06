@@ -55,10 +55,13 @@ import {
   X,
   LayoutGrid,
   Plus,
+  ScanLine,
+  ScissorsLineDashed,
+  BookOpen,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
-import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes, addAdjustment, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot, updateSplit } from '../lib/timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes, setOverlayGlow, addAdjustment, addMotionFx, updateMotionFx, removeMotionFx, clearMotionFx, addMosaicRegion, updateMosaicRegion, removeMosaicRegion, clearMosaic, setCutout, updateCutout, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot, updateSplit } from '../lib/timeline/project';
 import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
 import { CHROMA_PRESETS, CHROMA_DEFAULTS } from '../lib/fx/chromaKey';
 import { HSL_CHANNELS, identityCurve, hasColorGrade, applyColorGrade, isHslNeutral } from '../lib/fx/colorGrade';
@@ -95,6 +98,10 @@ import { TEMPLATE_LIBRARY, createTemplate, defaultSlotText } from '../lib/text/t
 import { setClipMask, setClipStabilization, setReframeFocus, setReframeFocusMap, setTextTemplate, updateTemplateSlot, setAudioEffects, setKeyframeEase, setKeyframeCurve } from '../lib/timeline/project';
 import { drawTextTemplate } from '../lib/text/renderTemplate';
 import { SPLIT_LAYOUTS, ensureSplit } from '../lib/fx/splitScreen';
+import { MOSAIC_STYLES, newMosaicRegion, activeMosaic, mosaicCss } from '../lib/fx/mosaic';
+import { MOTION_FX, newMotionFx, activeMotionFx, sampleMotionFxStack, motionFxCss } from '../lib/fx/motionFx';
+import { CUTOUT_PRESETS, newCutout, cutoutBackdropCss, renderCutoutPreview } from '../lib/fx/cutout';
+import { STORY_PRESETS, storyFromPreset, buildStoryProject, storySummary, storyDuration, type StoryPlan } from '../lib/timeline/story';
 import { newAdjustmentLayer, stackedAdjustmentFilter, adjustmentTint, adjustmentGlow, activeAdjustments } from '../lib/fx/adjust';
 import { ensureTracks, defaultTracks, addTrackItem, removeTrackItem, updateTrackItem, setTrackFlag, moveTrackItemToTrack, trackKind } from '../lib/timeline/tracks';
 
@@ -115,6 +122,142 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2, 4, 8];
 function ensureTracksForPreview(project: { tracks?: import('../types').TimelineTrack[] }) {
   if (!project.tracks || !project.tracks.length) return defaultTracks();
   return project.tracks;
+}
+
+// ── Cutout preview ────────────────────────────────────────────────────────
+// Re-renders the masked person + replaced backdrop a few times a second while
+// the transport plays (segmentation is too heavy for 60 fps, and the export
+// samples per frame anyway). Hidden entirely when the clip has no cutout.
+function CutoutPreview({
+  cut, mainVideo, frameBox,
+}: {
+  cut: import('../types').CutoutSettings;
+  mainVideo: React.RefObject<HTMLVideoElement | null>;
+  frameBox: { w: number; h: number };
+}) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  const [ready, setReady] = useState(false);
+  const key = `${cut.backdropStyle}-${cut.background}-${cut.background2}-${cut.feather}-${cut.opacity}`;
+  useEffect(() => {
+    let raf = 0;
+    let last = 0;
+    let busy = false;
+    let stopped = false;
+    const tick = (now: number) => {
+      if (stopped) return;
+      raf = requestAnimationFrame(tick);
+      if (busy || now - last < 220) return;
+      last = now;
+      const v = mainVideo.current;
+      const canvas = ref.current;
+      if (!v || !canvas || v.readyState < 2) return;
+      busy = true;
+      void renderCutoutPreview(canvas, v, cut, frameBox.w, frameBox.h)
+        .then((ok) => { if (ok) setReady(true); })
+        .catch(() => {})
+        .finally(() => { busy = false; });
+    };
+    raf = requestAnimationFrame(tick);
+    return () => { stopped = true; cancelAnimationFrame(raf); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mainVideo, frameBox.w, frameBox.h, key]);
+  return (
+    <canvas
+      ref={ref}
+      style={{
+        position: 'absolute', inset: 0, width: '100%', height: '100%',
+        zIndex: 1.6, pointerEvents: 'none', opacity: ready ? 1 : 0,
+        transition: 'opacity 0.25s ease',
+      }}
+      aria-hidden
+    />
+  );
+}
+
+// ── Mosaic patch preview ──────────────────────────────────────────────────
+// A small cover-fitted clone of the clip, blurred / pixelated, clipped to the
+// region shape. The clone follows the main player's clock so the patch shows
+// the same pixels the export will blur.
+function MosaicPatch({
+  region, sourceUrl, mainVideo, frameBox,
+}: {
+  region: import('../types').MosaicRegion;
+  sourceUrl: string;
+  mainVideo: React.RefObject<HTMLVideoElement | null>;
+  frameBox: { left: number; top: number; w: number; h: number };
+}) {
+  const ref = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
+      const v = ref.current;
+      const main = mainVideo.current;
+      if (!v || !main) return;
+      if (Math.abs(v.currentTime - main.currentTime) > 0.1) v.currentTime = main.currentTime;
+      if (!main.paused && v.paused) void v.play().catch(() => {});
+      if (main.paused && !v.paused) v.pause();
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [mainVideo]);
+
+  const strength = Math.max(0.05, Math.min(1, region.strength));
+  const patchScale = 1 + strength * 1.2;
+  const cellPx = Math.max(3, Math.round(90 - strength * 80));
+  return (
+    <div style={{ ...mosaicCss(region), zIndex: 2.55, pointerEvents: 'none' }} aria-hidden>
+      <div
+        style={{
+          position: 'absolute',
+          left: '50%',
+          top: '50%',
+          width: frameBox.w,
+          height: frameBox.h,
+          transform: `translate(-50%, -50%) scale(${patchScale})`,
+          filter:
+            region.style === 'blur'
+              ? `blur(${Math.max(2, strength * 22).toFixed(1)}px)`
+              : `blur(${Math.max(0.5, strength * 3).toFixed(1)}px) contrast(1.05)`,
+          imageRendering: region.style === 'pixel' ? 'pixelated' : undefined,
+        }}
+      >
+        <video
+          ref={ref}
+          src={sourceUrl}
+          muted
+          playsInline
+          preload="auto"
+          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+        />
+        {region.style === 'pixel' && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              backgroundImage: `linear-gradient(rgba(0,0,0,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(0,0,0,0.06) 1px, transparent 1px)`,
+              backgroundSize: `${cellPx}px ${cellPx}px`,
+              mixBlendMode: 'multiply',
+            }}
+          />
+        )}
+        {(region.style === 'hex' || region.style === 'triangle') && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              backgroundImage:
+                region.style === 'hex'
+                  ? 'radial-gradient(circle at 50% 50%, rgba(0,0,0,0.18) 0 40%, transparent 42%)'
+                  : 'repeating-linear-gradient(45deg, rgba(0,0,0,0.12) 0 8px, transparent 8px 16px)',
+              backgroundSize: `${Math.max(10, strength * 46)}px ${Math.max(10, strength * 46)}px`,
+              mixBlendMode: 'multiply',
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
 }
 
 // ── Split-screen live preview ─────────────────────────────────────────────
@@ -799,6 +942,7 @@ export default function EditorView() {
   const pipDragRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
   const pipFileRef = useRef<HTMLInputElement | null>(null);
   const [selectedPipId, setSelectedPipId] = useState<string | null>(null);
+  const [storyPlan, setStoryPlan] = useState<StoryPlan | null>(null);
   const shapeThumbs = useMemo(() => Object.fromEntries(SHAPES.map((s) => [s.id, shapeThumbnail(s.id, SHAPE_DEFAULT_COLOR, 40)])) as Record<string, string | null>, []);
 
   const wrapperTransform = useMemo(() => {
@@ -836,6 +980,18 @@ export default function EditorView() {
     .trim();
   const splitSpec = project.split && project.split.layout !== 'none' ? SPLIT_LAYOUTS[project.split.layout] : null;
   const splitActive = Boolean(splitSpec);
+
+  // ── VN-style clip effects in the preview ────────────────────────────────
+  const liveMotion = useMemo(() => {
+    const fx = activeMotionFx(activeClip, t);
+    return fx.length ? sampleMotionFxStack(fx, t) : null;
+  }, [activeClip, t]);
+  const motionCss = liveMotion ? motionFxCss(liveMotion) : 'none';
+  const previewTransform = useMemo(() => {
+    const base = wrapperTransform === 'none' ? '' : wrapperTransform;
+    return [base, motionCss === 'none' ? '' : motionCss].filter(Boolean).join(' ') || undefined;
+  }, [wrapperTransform, motionCss]);
+  const liveMosaic = useMemo(() => activeMosaic(activeClip), [activeClip]);
 
   // ── HSL/Curves preview: redraw the graded frame each rAF while active ──
   useEffect(() => {
@@ -1265,18 +1421,15 @@ export default function EditorView() {
   // ── Multi-track lanes: import a clip straight onto a chosen lane ──────────
   const importTrackFile = (file: File, trackId: string) => {
     const url = URL.createObjectURL(file);
-    const probe = document.createElement('video');
-    probe.preload = 'metadata';
-    probe.src = url;
-    probe.onloadedmetadata = () => {
-      const dur = Math.min(Math.max(0.5, probe.duration || 5), 600);
-      const start = tRef.current;
+    const image = file.type.startsWith('image/');
+    const start = tRef.current;
+    const push = (dur: number, isImage = false) => {
       mutateProject((pr) =>
         addTrackItem(pr, trackId, {
           name: file.name.replace(/\.[^.]+$/, ''),
           sourceUrl: url,
           start,
-          end: start + dur,
+          end: Math.min(start + dur, start + 600),
           sourceStart: 0,
           speed: 1,
           volume: 1,
@@ -1285,10 +1438,24 @@ export default function EditorView() {
           offsetY: 0,
           opacity: 1,
           muted: false,
+          isImage,
+          kenBurns: isImage ? 0.18 : 0,
         }),
       );
-      toast('success', `Added to ${trackId} at the playhead`);
+      toast('success', `Added ${isImage ? 'photo' : 'clip'} to ${trackId} at the playhead`);
     };
+    if (image) {
+      // Photos get a 4s hold with a gentle Ken Burns drift.
+      const img = new Image();
+      img.onload = () => push(4, true);
+      img.onerror = () => { URL.revokeObjectURL(url); toast('error', 'Could not read that image'); };
+      img.src = url;
+      return;
+    }
+    const probe = document.createElement('video');
+    probe.preload = 'metadata';
+    probe.src = url;
+    probe.onloadedmetadata = () => push(Math.max(0.5, probe.duration || 5));
     probe.onerror = () => {
       URL.revokeObjectURL(url);
       toast('error', 'Could not read that file');
@@ -1469,6 +1636,7 @@ export default function EditorView() {
   const speechZoomsN = speechZoomCount(project.zooms);
   const clickZoomsN = clickZoomCount(project.zooms);
   const geminiReady = geminiKeySet();
+  const overlaysList = project.overlays;
 
   return (
     <div className="editor-layout">
@@ -1478,12 +1646,14 @@ export default function EditorView() {
         <div
           style={{
             position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h,
-            overflow: 'hidden', background: '#000', transform: wrapperTransform, clipPath: wrapperClipPath,
+            overflow: 'hidden', background: '#000', transform: previewTransform, clipPath: wrapperClipPath,
             filter: previewFilter || undefined, opacity: transitionOpacity,
             transition: playing ? 'none' : 'transform 0.35s ease',
             borderRadius: exportSettings.cornerRadius > 0 ? Math.max(2, Math.min(frameBox.w, frameBox.h) * exportSettings.cornerRadius) : 0,
           }}
         >
+          {/* VN Cutout backdrop — covers the original background behind the person */}
+          {activeClip?.cutout && <div style={{ position: 'absolute', inset: 0, zIndex: 0, ...cutoutBackdropCss(activeClip.cutout) }} aria-hidden />}
           <div
             style={{
               position: 'absolute', inset: 0,
@@ -1529,6 +1699,28 @@ export default function EditorView() {
           .filter((tr) => tr.kind === 'video' && tr.id !== 'V1' && !tr.hidden && !tr.muted && tr.items.some((i) => t >= i.start && t <= i.end))
           .map((tr) => {
             const item = tr.items.find((i) => t >= i.start && t <= i.end)!;
+            if (item.isImage) {
+              return (
+                <img
+                  key={`${tr.id}-${item.id}`}
+                  src={item.sourceUrl}
+                  alt=""
+                  style={{
+                    position: 'absolute',
+                    left: frameBox.left + item.offsetX * frameBox.w,
+                    top: frameBox.top + item.offsetY * frameBox.h,
+                    width: frameBox.w,
+                    height: frameBox.h,
+                    objectFit: 'cover',
+                    opacity: item.opacity,
+                    zIndex: 2.5,
+                    pointerEvents: 'none',
+                    transform: item.kenBurns ? `scale(${1 + item.kenBurns * Math.min(1, Math.max(0, (t - item.start) / Math.max(0.05, item.end - item.start)))})` : undefined,
+                  }}
+                  aria-hidden
+                />
+              );
+            }
             return (
               <video
                 key={`${tr.id}-${item.id}`}
@@ -1576,6 +1768,11 @@ export default function EditorView() {
                 />
               )),
           )}
+        {/* Mosaic / privacy patches — same geometry as the export pass */}
+        {activeClip && liveMosaic.map((m) => (
+          <MosaicPatch key={m.id} region={m} sourceUrl={activeClip.sourceUrl} mainVideo={videoRef} frameBox={frameBox} />
+        ))}
+        {activeClip?.cutout && <CutoutPreview cut={activeClip.cutout} mainVideo={videoRef} frameBox={frameBox} />}
         <SplitPreview project={project} mainVideo={videoRef} frameBox={frameBox} />
         {adjustmentWashes.map((w) => (
           <div key={w.id} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2.7, background: w.background }} />
@@ -2122,6 +2319,24 @@ export default function EditorView() {
                     </button>
                   </div>
                   {stickerError && <p style={{ fontSize: 10, color: '#ff8a8a', margin: '4px 0 6px' }}>{stickerError}</p>}
+                  {overlaysList.length > 0 && (
+                    <div style={{ marginBottom: 6 }}>
+                      <div className="faint" style={{ fontSize: 8.5, marginBottom: 3 }}>Body glow on a sticker</div>
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                        {overlaysList.map((ov) => (
+                          <div key={ov.id} style={{ display: 'flex', alignItems: 'center', gap: 2, border: '1px solid var(--border-strong)', borderRadius: 6, padding: '1px 5px' }}>
+                            <span style={{ fontSize: 9, maxWidth: 64, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ov.kind === 'shape' ? ov.shape : 'gif'}</span>
+                            <input type="color" value={ov.glow?.color ?? '#3ddc84'} aria-label="Glow colour" style={{ width: 16, height: 14, border: 'none', background: 'transparent' }}
+                              onChange={(e) => mutateProject((pr) => setOverlayGlow(pr, ov.id, { color: e.target.value, width: ov.glow?.width ?? 0.4, pulse: ov.glow?.pulse ?? 0.3 }))} />
+                            <button className="icon-toggle" style={{ width: 14, height: 14 }} title={ov.glow ? 'Remove glow' : 'Add glow'} aria-label="Toggle glow"
+                              onClick={() => mutateProject((pr) => setOverlayGlow(pr, ov.id, ov.glow ? null : { color: '#3ddc84', width: 0.4, pulse: 0.3 }))}>
+                              <Sparkles size={8} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {stickerResults.length > 0 && (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4, maxHeight: 132, overflowY: 'auto' }}>
                       {stickerResults.map((s) => (
@@ -2481,6 +2696,221 @@ export default function EditorView() {
               </div>
             );
           })()}
+        </div>
+
+        {/* Motion FX — timed motion effects on the selected clip */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Sparkles size={12} /> Motion FX <span style={{ color: 'var(--text-faint)' }}>· zoom, shake, spin…</span></div>
+          {selectedClip ? (
+            <>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {MOTION_FX.map((fx) => (
+                  <button
+                    key={fx.id}
+                    className="btn btn-sm btn-ghost"
+                    style={{ padding: '4px 8px', fontSize: 10 }}
+                    title={fx.hint}
+                    onClick={() => mutateProject((pr) => addMotionFx(pr, selectedClipId!, newMotionFx(Math.max(selectedClip.timelineStart, tRef.current), Math.min(selectedClip.timelineStart + clipDuration(selectedClip), tRef.current + 1.5), fx.id)))}
+                  >
+                    + {fx.label}
+                  </button>
+                ))}
+              </div>
+              {(selectedClip.motionFx ?? []).length === 0 && (
+                <p className="faint" style={{ fontSize: 9.5, marginTop: 6 }}>Pick an effect — it lands at the playhead and can be resized on the clip.</p>
+              )}
+              {(selectedClip.motionFx ?? []).map((fx) => (
+                <div key={fx.id} style={{ border: '1px solid var(--border-strong)', borderRadius: 9, padding: '6px 8px', marginTop: 6, background: 'var(--panel-2)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <strong style={{ fontSize: 10.5, textTransform: 'capitalize', flex: 1 }}>{fx.kind}</strong>
+                    <span className="dim" style={{ fontSize: 9, fontVariantNumeric: 'tabular-nums' }}>{fmtTime(fx.start)} → {fmtTime(fx.end)}</span>
+                    <button className="icon-toggle" style={{ width: 18, height: 18 }} title="Remove effect" aria-label="Remove motion effect"
+                      onClick={() => mutateProject((pr) => removeMotionFx(pr, selectedClip.id, fx.id))}><Trash2 size={9} /></button>
+                  </div>
+                  {([['amount', 'Amount', 0, 1, 0.01], ['frequency', 'Speed', 0.2, 8, 0.1], ['fade', 'Fade', 0, 0.45, 0.01]] as const).map(([key, label, min, max, step]) => (
+                    <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
+                      <span className="dim" style={{ fontSize: 9, width: 40 }}>{label}</span>
+                      <input type="range" min={min} max={max} step={step} value={fx[key]} aria-label={`Motion FX ${label}`}
+                        onChange={(e) => mutateProject((pr) => updateMotionFx(pr, selectedClip.id, fx.id, { [key]: Number(e.target.value) }))}
+                        style={{ flex: 1 }} />
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </>
+          ) : (
+            <p className="faint" style={{ fontSize: 10 }}>Select a clip to add motion effects.</p>
+          )}
+        </div>
+
+        {/* Mosaic / privacy */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><ScanLine size={12} /> Mosaic &amp; blur <span style={{ color: 'var(--text-faint)' }}>· privacy</span></div>
+          {selectedClip ? (
+            <>
+              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                {MOSAIC_STYLES.map((s) => (
+                  <button
+                    key={s.id}
+                    className="btn btn-sm btn-ghost"
+                    style={{ padding: '4px 8px', fontSize: 10 }}
+                    title={s.hint}
+                    onClick={() => mutateProject((pr) => addMosaicRegion(pr, selectedClipId!, { ...newMosaicRegion(), style: s.id }))}
+                  >
+                    + {s.label}
+                  </button>
+                ))}
+              </div>
+              {(selectedClip.mosaic ?? []).length === 0 && (
+                <p className="faint" style={{ fontSize: 9.5, marginTop: 6 }}>Add a patch to blur or pixelate a face, screen or name — the preview and the export use the same path.</p>
+              )}
+              {(selectedClip.mosaic ?? []).map((m) => (
+                <div key={m.id} style={{ border: '1px solid var(--border-strong)', borderRadius: 9, padding: '6px 8px', marginTop: 6, background: 'var(--panel-2)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <select className="input" value={m.style} aria-label="Mosaic style" style={{ flex: 1, fontSize: 10, padding: '2px 6px' }}
+                      onChange={(e) => mutateProject((pr) => updateMosaicRegion(pr, selectedClip.id, m.id, { style: e.target.value as import('../types').MosaicRegion['style'] }))}>
+                      {MOSAIC_STYLES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                    </select>
+                    <button className="icon-toggle" style={{ width: 18, height: 18 }} title="Remove patch" aria-label="Remove mosaic patch"
+                      onClick={() => mutateProject((pr) => removeMosaicRegion(pr, selectedClip.id, m.id))}><Trash2 size={9} /></button>
+                  </div>
+                  {([['x', 'X', 0, 1, 0.01], ['y', 'Y', 0, 1, 0.01], ['width', 'Width', 0.02, 1, 0.01], ['height', 'Height', 0.02, 1, 0.01], ['strength', 'Strength', 0, 1, 0.01], ['feather', 'Feather', 0, 0.4, 0.01], ['rotation', 'Rotate', -180, 180, 1]] as const).map(([key, label, min, max, step]) => (
+                    <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
+                      <span className="dim" style={{ fontSize: 9, width: 42 }}>{label}</span>
+                      <input type="range" min={min} max={max} step={step} value={m[key]} aria-label={`Mosaic ${label}`}
+                        onChange={(e) => mutateProject((pr) => updateMosaicRegion(pr, selectedClip.id, m.id, { [key]: Number(e.target.value) }))}
+                        style={{ flex: 1 }} />
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </>
+          ) : (
+            <p className="faint" style={{ fontSize: 10 }}>Select a clip to add mosaic patches.</p>
+          )}
+        </div>
+
+        {/* Cutout — AI background replacement */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><ScissorsLineDashed size={12} /> Cutout <span style={{ color: 'var(--text-faint)' }}>· replace background</span></div>
+          {selectedClip ? (
+            <>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button className={`btn btn-sm ${selectedClip.cutout ? 'btn-gold' : 'btn-ghost'}`} style={{ flex: 1 }}
+                  onClick={() => mutateProject((pr) => setCutout(pr, selectedClipId!, selectedClip.cutout ? null : newCutout()))}>
+                  {selectedClip.cutout ? 'Cutout on' : 'Enable cutout'}
+                </button>
+              </div>
+              {selectedClip.cutout && (
+                <div style={{ marginTop: 6 }}>
+                  <div className="dim" style={{ fontSize: 9.5, marginBottom: 4 }}>Backdrop</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {CUTOUT_PRESETS.map((preset) => (
+                      <button key={preset.label} className="btn btn-sm btn-ghost" style={{ padding: '3px 7px', fontSize: 9.5 }}
+                        onClick={() => mutateProject((pr) => updateCutout(pr, selectedClipId!, { backdropStyle: preset.style, background: preset.background, background2: preset.background2 }))}>
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
+                    <span className="dim" style={{ fontSize: 9 }}>Colour</span>
+                    <input type="color" value={selectedClip.cutout.background} aria-label="Cutout background colour"
+                      onChange={(e) => mutateProject((pr) => updateCutout(pr, selectedClipId!, { background: e.target.value }))} style={{ width: 30, height: 22, border: 'none', background: 'transparent' }} />
+                    <button className="btn btn-sm btn-ghost" style={{ padding: '3px 7px', fontSize: 9.5 }}
+                      onClick={() => mutateProject((pr) => updateCutout(pr, selectedClipId!, { backdropStyle: 'blur' }))}>Keep blur</button>
+                    <button className="btn btn-sm btn-ghost" style={{ padding: '3px 7px', fontSize: 9.5 }}
+                      onClick={() => mutateProject((pr) => updateCutout(pr, selectedClipId!, { backdropStyle: 'gradient' }))}>Gradient</button>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                    <span className="dim" style={{ fontSize: 9 }}>Soft edge</span>
+                    <input type="range" min={0} max={1} step={0.01} value={selectedClip.cutout.feather} aria-label="Cutout feather"
+                      onChange={(e) => mutateProject((pr) => updateCutout(pr, selectedClipId!, { feather: Number(e.target.value) }))} style={{ flex: 1 }} />
+                    <span className="dim" style={{ fontSize: 9 }}>Blur</span>
+                    <input type="range" min={0} max={1} step={0.01} value={selectedClip.cutout.blurBackdrop} aria-label="Cutout background blur"
+                      onChange={(e) => mutateProject((pr) => updateCutout(pr, selectedClipId!, { blurBackdrop: Number(e.target.value) }))} style={{ flex: 1 }} />
+                  </div>
+                  <p className="faint" style={{ fontSize: 9, marginTop: 4, lineHeight: 1.45 }}>Uses the on-device person segmenter (same engine as background blur). If a mask can't be produced the export falls back to the original frame.</p>
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="faint" style={{ fontSize: 10 }}>Select a clip to cut out its background.</p>
+          )}
+        </div>
+
+        {/* Stories — plan sections, then build the timeline */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><BookOpen size={12} /> Stories <span style={{ color: 'var(--text-faint)' }}>· plan first</span></div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <select className="input" value={storyPlan?.presetId ?? 'vlog'} aria-label="Story preset" style={{ flex: 1 }}
+              onChange={(e) => setStoryPlan(storyFromPreset(e.target.value, project.name))}>
+              {STORY_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+            </select>
+            <button className="btn btn-sm btn-ghost" onClick={() => setStoryPlan(storyFromPreset('blank', project.name))}>Reset</button>
+          </div>
+          <input
+            className="input"
+            value={storyPlan?.title ?? project.name}
+            onChange={(e) => setStoryPlan((prev) => (prev ? { ...prev, title: e.target.value } : null))}
+            aria-label="Story title"
+            style={{ width: '100%', marginTop: 6, fontSize: 11 }}
+          />
+          {storyPlan ? (
+            <>
+              <div className="dim" style={{ fontSize: 9.5, margin: '6px 0 4px', display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                <span>{storySummary(storyPlan)}</span>
+                <span style={{ fontVariantNumeric: 'tabular-nums' }}>≈ {fmtTime(storyDuration(storyPlan))}</span>
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 9.5 }} className="dim">
+                <input type="checkbox" checked={storyPlan.showSectionTitles}
+                  onChange={(e) => setStoryPlan({ ...storyPlan, showSectionTitles: e.target.checked })} />
+                Show section titles as caption clips
+              </label>
+              <div className="side-scroll" style={{ maxHeight: 190, overflowY: 'auto', marginTop: 6 }}>
+                {storyPlan.sections.map((sec) => (
+                  <div key={sec.id} style={{ border: '1px solid var(--border-strong)', borderRadius: 9, padding: '6px 8px', marginBottom: 6, background: 'var(--panel-2)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <input className="input" value={sec.title} aria-label="Section title" style={{ flex: 1, fontSize: 10.5, padding: '2px 6px', fontWeight: 700 }}
+                        onChange={(e) => setStoryPlan({ ...storyPlan, sections: storyPlan.sections.map((s) => (s.id === sec.id ? { ...s, title: e.target.value } : s)) })} />
+                      <button className="icon-toggle" style={{ width: 17, height: 17 }} title="Remove section" aria-label="Remove section"
+                        onClick={() => setStoryPlan({ ...storyPlan, sections: storyPlan.sections.filter((s) => s.id !== sec.id) })}><Trash2 size={8} /></button>
+                    </div>
+                    {sec.beats.map((beat) => (
+                      <div key={beat.id} style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 4 }}>
+                        <span className="dim" style={{ fontSize: 9, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{beat.label}{beat.media ? ' ✓' : ''}</span>
+                        <input type="number" min={0.5} max={120} step={0.5} value={beat.duration} aria-label="Beat duration"
+                          style={{ width: 42, fontSize: 9, padding: '1px 4px', background: 'var(--panel)', color: 'var(--text)', border: '1px solid var(--border-strong)', borderRadius: 5 }}
+                          onChange={(e) => setStoryPlan({ ...storyPlan, sections: storyPlan.sections.map((s) => (s.id === sec.id ? { ...s, beats: s.beats.map((b) => (b.id === beat.id ? { ...b, duration: Number(e.target.value) } : b)) } : s)) })} />
+                        <button className="icon-toggle" style={{ width: 16, height: 16 }} title="Remove beat" aria-label="Remove beat"
+                          onClick={() => setStoryPlan({ ...storyPlan, sections: storyPlan.sections.map((s) => (s.id === sec.id ? { ...s, beats: s.beats.filter((b) => b.id !== beat.id) } : s)) })}><X size={7} /></button>
+                      </div>
+                    ))}
+                    <button className="btn btn-sm btn-ghost" style={{ width: '100%', padding: '2px 6px', fontSize: 9, marginTop: 4 }}
+                      onClick={() => setStoryPlan({ ...storyPlan, sections: storyPlan.sections.map((s) => (s.id === sec.id ? { ...s, beats: [...s.beats, { id: `beat-${Math.random().toString(36).slice(2, 8)}`, label: 'New beat', description: '', duration: 3, media: null }] } : s)) })}>
+                      + beat
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div style={{ display: 'flex', gap: 5, marginTop: 6 }}>
+                <button className="btn btn-sm btn-ghost" style={{ flex: 1 }}
+                  onClick={() => setStoryPlan({ ...storyPlan, sections: [...storyPlan.sections, { id: `sec-${Math.random().toString(36).slice(2, 8)}`, title: 'New section', beats: [] }] })}>
+                  + section
+                </button>
+                <button className="btn btn-sm btn-gold" style={{ flex: 1 }}
+                  onClick={() => {
+                    const result = buildStoryProject(project, storyPlan);
+                    mutateProject(() => result.project);
+                    toast('success', `Story built · ${result.beatsPlaced} beats${result.titlesPlaced ? ` · ${result.titlesPlaced} titles` : ''}`);
+                    result.notes.forEach((n) => toast('warn', n));
+                  }}>
+                  Build timeline
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="faint" style={{ fontSize: 10 }}>Plan a story to lay out sections on the timeline.</p>
+          )}
         </div>
 
         {/* Split-screen / collage */}
@@ -3132,7 +3562,7 @@ export default function EditorView() {
             <input
               ref={trackFileRef}
               type="file"
-              accept="video/*,audio/*"
+              accept="video/*,audio/*,image/*"
               style={{ display: 'none' }}
               aria-hidden
               onChange={(e) => {

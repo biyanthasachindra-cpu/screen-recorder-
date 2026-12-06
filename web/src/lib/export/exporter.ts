@@ -18,6 +18,10 @@ import { drawVideoTracks, seek as seekTrackVideo } from './trackRender';
 import { applyAdjustments, activeAdjustments } from '../fx/adjust';
 import { compositeSplit } from '../fx/splitScreen';
 import { ensureTracks } from '../timeline/tracks';
+import { activeMosaic, drawMosaicRegions } from '../fx/mosaic';
+import { activeMotionFx, sampleMotionFxStack } from '../fx/motionFx';
+import { hasCutout, drawCutout } from '../fx/cutout';
+import { hasSharpen, applySharpen } from '../fx/sharpen';
 import { prefetchOverlayGifs } from '../overlays/gif';
 import { sampleKeyframes } from '../timeline/keyframes';
 import type { PipClip } from '../../types';
@@ -34,6 +38,8 @@ import { applyMaskPath } from '../fx/mask';
 import { motionAt, stabilizationScale } from '../fx/stabilize';
 import { getMotionKnots, getAudioProcessing } from '../audio/runtime';
 import { drawTextTemplate } from '../text/renderTemplate';
+
+let splitScratchCanvasRef: HTMLCanvasElement | null = null;
 
 export interface ExportProgress {
   phase: 'preparing' | 'rendering' | 'finalizing';
@@ -908,9 +914,53 @@ async function drawFrame(
     ctx.filter = !ctx.filter || ctx.filter === 'none' ? clipFilter : `${ctx.filter} ${clipFilter}`;
   }
 
+  // ── Motion FX: a timed transform around the composed frame ────────────────
+  const motionFx = activeMotionFx(activeClip, t);
+  const motion = motionFx.length ? sampleMotionFxStack(motionFx, t) : null;
+
+  const paintFrame = (target: CanvasRenderingContext2D) =>
+    drawRegion(target, frameSource, frameCrop.sx, frameCrop.sy, frameCrop.sw, frameCrop.sh, frameX, frameY, frameW, frameH, cornerR);
+
   // Composed frame: rounded clip + drop shadow over the backdrop
-  if (cornerR > 0 || shadowStrength > 0 || padFrac > 0) {
-    ctx.save();
+  ctx.save();
+  if (motion && (motion.scale !== 1 || motion.dx || motion.dy || motion.rotate)) {
+    const mcx = frameX + frameW / 2;
+    const mcy = frameY + frameH / 2;
+    ctx.translate(mcx + motion.dx * width, mcy + motion.dy * height);
+    if (motion.rotate) ctx.rotate((motion.rotate * Math.PI) / 180);
+    if (motion.scale !== 1) ctx.scale(motion.scale, motion.scale);
+    ctx.translate(-mcx, -mcy);
+  }
+  if (hasCutout(activeClip) && activeClip) {
+    // VN Cutout: replace / blur the background behind the person.
+    const cutScratch = document.createElement('canvas');
+    const cutCtx = cutScratch.getContext('2d');
+    const ok = cutCtx
+      ? await drawCutout(ctx, activeClip, video, sourceT, frameW, frameH, cutScratch, cutCtx, (target) => paintFrame(target))
+      : false;
+    if (!ok) {
+      // No mask (offline / unsupported) — draw the normal frame so the export
+      // is never lost over a missing segmentation model.
+      if (cornerR > 0 || shadowStrength > 0 || padFrac > 0) {
+        ctx.save();
+        if (shadowStrength > 0) {
+          ctx.shadowColor = `rgba(0,0,0,${0.55 * shadowStrength})`;
+          ctx.shadowBlur = Math.round(60 * shadowStrength);
+          ctx.shadowOffsetY = Math.round(22 * shadowStrength);
+          ctx.fillStyle = 'rgba(0,0,0,1)';
+          roundRectPath(ctx, frameX, frameY, frameW, frameH, cornerR);
+          ctx.fill();
+          ctx.shadowColor = 'transparent';
+          ctx.shadowBlur = 0;
+          ctx.shadowOffsetY = 0;
+        }
+        paintFrame(ctx);
+        ctx.restore();
+      } else {
+        paintFrame(ctx);
+      }
+    }
+  } else if (cornerR > 0 || shadowStrength > 0 || padFrac > 0) {
     if (shadowStrength > 0) {
       ctx.shadowColor = `rgba(0,0,0,${0.55 * shadowStrength})`;
       ctx.shadowBlur = Math.round(60 * shadowStrength);
@@ -922,8 +972,7 @@ async function drawFrame(
       ctx.shadowBlur = 0;
       ctx.shadowOffsetY = 0;
     }
-    drawRegion(ctx, frameSource, frameCrop.sx, frameCrop.sy, frameCrop.sw, frameCrop.sh, frameX, frameY, frameW, frameH, cornerR);
-    ctx.restore();
+    paintFrame(ctx);
     if (cornerR > 0) {
       ctx.save();
       ctx.strokeStyle = 'rgba(255,255,255,0.10)';
@@ -933,10 +982,24 @@ async function drawFrame(
       ctx.restore();
     }
   } else {
-    drawRegion(ctx, frameSource, frameCrop.sx, frameCrop.sy, frameCrop.sw, frameCrop.sh, frameX, frameY, frameW, frameH, 0);
+    paintFrame(ctx);
   }
   ctx.restore();
   ctx.filter = 'none';
+
+  // ── Mosaic / privacy patches (VN-style) ───────────────────────────────────
+  const mosaicRegions = activeMosaic(activeClip);
+  if (mosaicRegions.length) {
+    // Regions are authored in frame space; map them onto the output canvas.
+    const mapped = mosaicRegions.map((r) => ({
+      ...r,
+      x: (frameX + r.x * frameW) / width,
+      y: (frameY + r.y * frameH) / height,
+      width: (r.width * frameW) / width,
+      height: (r.height * frameH) / height,
+    }));
+    drawMosaicRegions(ctx, mapped, width, height);
+  }
 
   // ── Text-behind-person hook text (between blurred bg and person) ──────────
   if (settings.textBehindPerson && primary) {
@@ -1005,7 +1068,9 @@ async function drawFrame(
   // cells come straight from their videos. Runs before overlays/captions so
   // text wraps the collage instead of being sliced by it.
   if (project.split && project.split.layout !== 'none') {
-    const splitScratch = document.createElement('canvas');
+    // One reusable scratch buffer — allocating a canvas per frame would
+    // pressure the GPU path on long exports.
+    const splitScratch = splitScratchCanvasRef ?? (splitScratchCanvasRef = document.createElement('canvas'));
     await compositeSplit(
       ctx,
       project,
@@ -1028,6 +1093,9 @@ async function drawFrame(
   // ── Adjustment layers — grade everything drawn below, before overlays ──
   const adjustments = activeAdjustments(project, t);
   if (adjustments.length) applyAdjustments(ctx, adjustments, width, height);
+
+  // ── Detail pass (Unsharp mask) — crisp edges when exporting above capture
+  if (hasSharpen(settings)) applySharpen(ctx, settings.sharpen ?? 0, width, height);
 
   // ── Extra video tracks V2..V5 (above V1 + person, below PiP) ──
   const splitActive = Boolean(project.split && project.split.layout !== 'none');

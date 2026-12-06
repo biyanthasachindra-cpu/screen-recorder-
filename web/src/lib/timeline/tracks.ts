@@ -60,6 +60,8 @@ export function addTrackItem(
     offsetY: item.offsetY ?? 0,
     opacity: Math.min(1, Math.max(0, item.opacity ?? 1)),
     muted: item.muted ?? false,
+    isImage: item.isImage ?? false,
+    kenBurns: Math.min(0.8, Math.max(0, item.kenBurns ?? 0)),
   };
   return {
     ...project,

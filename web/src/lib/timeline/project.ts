@@ -1,7 +1,7 @@
 // Timeline project model operations: splitting, ripple delete, trimming,
 // clip insertion. All operations are pure functions over the project.
 
-import type { AdjustmentLayer, AudioEffects, ClipMask, KeyframeCurve, KeyframeEase, ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, PipClip, Project, SpeedCurveId, SplitLayout, SplitScreen, SplitSlot, Stabilization, TemplateSlot, TextTemplate, TimedOverlay, VideoClip, ZoomKeyframe } from '../../types';
+import type { AdjustmentLayer, AudioEffects, CutoutSettings, ClipMask, KeyframeCurve, KeyframeEase, ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, PipClip, Project, MotionFx, MosaicRegion, SpeedCurveId, SplitLayout, SplitScreen, SplitSlot, Stabilization, StickerGlow, TemplateSlot, TextTemplate, TimedOverlay, VideoClip, ZoomKeyframe } from '../../types';
 import { upsertKeyframe, removeKeyframe, removePropertyKeyframes, type PropertyKeyframe } from './keyframes';
 import { defaultCurves, defaultHsl } from '../fx/colorGrade';
 import { uid } from '../captions/srt';
@@ -826,4 +826,76 @@ export function updateAdjustment(project: Project, id: string, patch: Partial<Ad
 
 export function removeAdjustment(project: Project, id: string): Project {
   return { ...project, adjustments: (project.adjustments ?? []).filter((a) => a.id !== id) };
+}
+
+// ── VN-style clip effects: mosaic, motion FX, cutout ────────────────────────
+
+function mapClip(project: Project, clipId: string, fn: (c: VideoClip) => VideoClip): Project {
+  return { ...project, clips: project.clips.map((c) => (c.id === clipId ? fn(c) : c)) };
+}
+
+export function addMosaicRegion(project: Project, clipId: string, region: MosaicRegion): Project {
+  return mapClip(project, clipId, (c) => ({ ...c, mosaic: [...(c.mosaic ?? []), region] }));
+}
+
+export function updateMosaicRegion(
+  project: Project,
+  clipId: string,
+  regionId: string,
+  patch: Partial<MosaicRegion>,
+): Project {
+  return mapClip(project, clipId, (c) => ({
+    ...c,
+    mosaic: (c.mosaic ?? []).map((r) => (r.id === regionId ? { ...r, ...patch } : r)),
+  }));
+}
+
+export function removeMosaicRegion(project: Project, clipId: string, regionId: string): Project {
+  return mapClip(project, clipId, (c) => ({
+    ...c,
+    mosaic: (c.mosaic ?? []).filter((r) => r.id !== regionId),
+  }));
+}
+
+export function clearMosaic(project: Project, clipId: string): Project {
+  return mapClip(project, clipId, (c) => ({ ...c, mosaic: null }));
+}
+
+export function addMotionFx(project: Project, clipId: string, fx: MotionFx): Project {
+  return mapClip(project, clipId, (c) => ({ ...c, motionFx: [...(c.motionFx ?? []), fx] }));
+}
+
+export function updateMotionFx(project: Project, clipId: string, fxId: string, patch: Partial<MotionFx>): Project {
+  return mapClip(project, clipId, (c) => ({
+    ...c,
+    motionFx: (c.motionFx ?? []).map((f) => (f.id === fxId ? { ...f, ...patch } : f)),
+  }));
+}
+
+export function removeMotionFx(project: Project, clipId: string, fxId: string): Project {
+  return mapClip(project, clipId, (c) => ({
+    ...c,
+    motionFx: (c.motionFx ?? []).filter((f) => f.id !== fxId),
+  }));
+}
+
+export function clearMotionFx(project: Project, clipId: string): Project {
+  return mapClip(project, clipId, (c) => ({ ...c, motionFx: null }));
+}
+
+export function setCutout(project: Project, clipId: string, cutout: CutoutSettings | null): Project {
+  return mapClip(project, clipId, (c) => ({ ...c, cutout }));
+}
+
+export function updateCutout(project: Project, clipId: string, patch: Partial<CutoutSettings>): Project {
+  return mapClip(project, clipId, (c) =>
+    c.cutout ? { ...c, cutout: { ...c.cutout, ...patch } } : c,
+  );
+}
+
+export function setOverlayGlow(project: Project, overlayId: string, glow: StickerGlow | null): Project {
+  return {
+    ...project,
+    overlays: project.overlays.map((o) => (o.id === overlayId ? { ...o, glow } : o)),
+  };
 }
