@@ -164,6 +164,8 @@ function CutoutPreview({
   return (
     <canvas
       ref={ref}
+      data-testid="cutout-canvas"
+      data-cutout-ready={ready ? 'true' : 'false'}
       style={{
         position: 'absolute', inset: 0, width: '100%', height: '100%',
         zIndex: 1.6, pointerEvents: 'none', opacity: ready ? 1 : 0,
@@ -175,77 +177,164 @@ function CutoutPreview({
 }
 
 // ── Mosaic patch preview ──────────────────────────────────────────────────
-// A small cover-fitted clone of the clip, blurred / pixelated, clipped to the
-// region shape. The clone follows the main player's clock so the patch shows
-// the same pixels the export will blur.
+// True mosaic, not a blurred overlay: the clip is drawn into a small offscreen
+// canvas (one canvas pixel per mosaic cell) and upscaled with
+// `image-rendering: pixelated`. That is the same downsample → nearest-neighbour
+// upscale the exporter performs, so the preview shows the real result.
 function MosaicPatch({
-  region, sourceUrl, mainVideo, frameBox,
+  region, sourceUrl, mainVideo, frameBox, frame,
 }: {
   region: import('../types').MosaicRegion;
   sourceUrl: string;
   mainVideo: React.RefObject<HTMLVideoElement | null>;
   frameBox: { left: number; top: number; w: number; h: number };
+  frame: { videoLeft: number; videoTop: number; videoW: number; videoH: number; rot: number; flipH: boolean; flipV: boolean } | null;
 }) {
-  const ref = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stateRef = useRef({ video: mainVideo, box: frameBox, frame, region });
+  stateRef.current = { video: mainVideo, box: frameBox, frame, region };
+
+  // One loop for the component's whole life — it reads the latest props from a
+  // ref, so no prop change can tear the loop down mid-draw.
   useEffect(() => {
     let raf = 0;
-    const tick = () => {
+    let last = 0;
+    const small = document.createElement('canvas');
+    const tick = (now: number) => {
       raf = requestAnimationFrame(tick);
-      const v = ref.current;
-      const main = mainVideo.current;
-      if (!v || !main) return;
-      if (Math.abs(v.currentTime - main.currentTime) > 0.1) v.currentTime = main.currentTime;
-      if (!main.paused && v.paused) void v.play().catch(() => {});
-      if (main.paused && !v.paused) v.pause();
+      if (now - last < 40) return;
+      last = now;
+      const { video, box, frame: f, region: r } = stateRef.current;
+      const v = video.current;
+      const canvas = canvasRef.current;
+      if (!v || !canvas || !v.videoWidth || !box.w || !box.h) return;
+      const strength = Math.max(0.02, Math.min(1, r.strength));
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      // The canvas is the PATCH, not the frame — sizing it to the frame would
+      // make every cell ~6x too coarse and break the alignment.
+      const patchW = Math.max(2, r.width * box.w);
+      const patchH = Math.max(2, r.height * box.h);
+      const pw = Math.max(2, Math.round(patchW * dpr));
+      const ph = Math.max(2, Math.round(patchH * dpr));
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      // The patch covers this rect of the output frame (CSS px).
+      const patchX = (r.x - r.width / 2) * box.w;
+      const patchY = (r.y - r.height / 2) * box.h;
+      // Base-video layout inside the frame (same crop window as the export).
+      const vLeft = f ? f.videoLeft : 0;
+      const vTop = f ? f.videoTop : 0;
+      const vW = f ? f.videoW : box.w;
+      const vH = f ? f.videoH : box.h;
+
+      // Map the patch to a source rectangle of the video. Using drawImage's
+      // source-rect form keeps this exact: patch ↔ the same pixels that sit
+      // underneath it in the output frame.
+      const vvW = v.videoWidth;
+      const vvH = v.videoHeight;
+      const sx = ((patchX - vLeft) / vW) * vvW;
+      const sy = ((patchY - vTop) / vH) * vvH;
+      const sW = (patchW / vW) * vvW;
+      const sH = (patchH / vH) * vvH;
+
+      if (r.style === 'pixel') {
+        // One small-canvas pixel per mosaic cell, measured in patch pixels.
+        const cell = Math.max(3, Math.round(4 + (1 - strength) * 52));
+        const sw = Math.max(2, Math.ceil(patchW / cell));
+        const sh = Math.max(2, Math.ceil(patchH / cell));
+        if (small.width !== sw || small.height !== sh) {
+          small.width = sw;
+          small.height = sh;
+        }
+        const sctx = small.getContext('2d');
+        if (!sctx) return;
+        sctx.clearRect(0, 0, sw, sh);
+        sctx.save();
+        if (r.rotation) {
+          sctx.translate(sw / 2, sh / 2);
+          sctx.rotate((r.rotation * Math.PI) / 180);
+          sctx.translate(-sw / 2, -sh / 2);
+        }
+        if (f?.flipH || f?.flipV) {
+          sctx.scale(f.flipH ? -1 : 1, f.flipV ? -1 : 1);
+          sctx.translate(f.flipH ? -sw : 0, f.flipV ? -sh : 0);
+        }
+        sctx.drawImage(v, sx, sy, sW, sH, 0, 0, sw, sh);
+        sctx.restore();
+        ctx.imageSmoothingEnabled = false;
+        ctx.clearRect(0, 0, pw, ph);
+        ctx.drawImage(small, 0, 0, pw, ph);
+        ctx.imageSmoothingEnabled = true;
+      } else {
+        ctx.clearRect(0, 0, pw, ph);
+        ctx.save();
+        ctx.filter = `blur(${Math.max(2, strength * 26).toFixed(1)}px)`;
+        if (r.rotation) {
+          ctx.translate(pw / 2, ph / 2);
+          ctx.rotate((r.rotation * Math.PI) / 180);
+          ctx.translate(-pw / 2, -ph / 2);
+        }
+        if (f?.flipH || f?.flipV) {
+          ctx.scale(f.flipH ? -1 : 1, f.flipV ? -1 : 1);
+          ctx.translate(f.flipH ? -pw : 0, f.flipV ? -ph : 0);
+        }
+        ctx.drawImage(v, sx, sy, sW, sH, 0, 0, pw, ph);
+        ctx.filter = 'none';
+        ctx.restore();
+      }
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [mainVideo]);
+  }, []);
 
-  const strength = Math.max(0.05, Math.min(1, region.strength));
-  const patchScale = 1 + strength * 1.2;
-  const cellPx = Math.max(3, Math.round(90 - strength * 80));
+  const strength = Math.max(0.02, Math.min(1, region.strength));
+  const f = frameBox;
+  const left = (region.x - region.width / 2) * f.w;
+  const top = (region.y - region.height / 2) * f.h;
+  const w = region.width * f.w;
+  const h = region.height * f.h;
   return (
-    <div style={{ ...mosaicCss(region), zIndex: 2.55, pointerEvents: 'none' }} aria-hidden>
+    <div
+      data-testid="mosaic-frame"
+      style={{ position: 'absolute', left: f.left, top: f.top, width: f.w, height: f.h, zIndex: 2.55, pointerEvents: 'none' }}
+      aria-hidden
+    >
       <div
+        data-testid="mosaic-patch"
+        data-mosaic-style={region.style}
+        data-mosaic-strength={region.strength}
         style={{
           position: 'absolute',
-          left: '50%',
-          top: '50%',
-          width: frameBox.w,
-          height: frameBox.h,
-          transform: `translate(-50%, -50%) scale(${patchScale})`,
-          filter:
-            region.style === 'blur'
-              ? `blur(${Math.max(2, strength * 22).toFixed(1)}px)`
-              : `blur(${Math.max(0.5, strength * 3).toFixed(1)}px) contrast(1.05)`,
-          imageRendering: region.style === 'pixel' ? 'pixelated' : undefined,
+          left,
+          top,
+          width: w,
+          height: h,
+          transform: region.rotation ? `rotate(${region.rotation}deg)` : undefined,
+          overflow: 'hidden',
+          // Match the export: patches are rectangular (feather is the softening).
+          borderRadius: 0,
         }}
       >
-        <video
-          ref={ref}
-          src={sourceUrl}
-          muted
-          playsInline
-          preload="auto"
-          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+        <canvas
+          ref={canvasRef}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            imageRendering: region.style === 'pixel' ? 'pixelated' : undefined,
+          }}
         />
-        {region.style === 'pixel' && (
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              backgroundImage: `linear-gradient(rgba(0,0,0,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(0,0,0,0.06) 1px, transparent 1px)`,
-              backgroundSize: `${cellPx}px ${cellPx}px`,
-              mixBlendMode: 'multiply',
-            }}
-          />
-        )}
         {(region.style === 'hex' || region.style === 'triangle') && (
           <div
             style={{
               position: 'absolute',
               inset: 0,
+              pointerEvents: 'none',
               backgroundImage:
                 region.style === 'hex'
                   ? 'radial-gradient(circle at 50% 50%, rgba(0,0,0,0.18) 0 40%, transparent 42%)'
@@ -983,15 +1072,32 @@ export default function EditorView() {
 
   // ── VN-style clip effects in the preview ────────────────────────────────
   const liveMotion = useMemo(() => {
-    const fx = activeMotionFx(activeClip, t);
+    // Effects live on the selected clip (that is the one the panel edits), so
+    // the preview samples them from the same place the UI wrote them.
+    const owner = selectedClip ?? activeClip;
+    const fx = activeMotionFx(owner, t);
     return fx.length ? sampleMotionFxStack(fx, t) : null;
-  }, [activeClip, t]);
+  }, [activeClip, selectedClip, t]);
   const motionCss = liveMotion ? motionFxCss(liveMotion) : 'none';
   const previewTransform = useMemo(() => {
     const base = wrapperTransform === 'none' ? '' : wrapperTransform;
     return [base, motionCss === 'none' ? '' : motionCss].filter(Boolean).join(' ') || undefined;
   }, [wrapperTransform, motionCss]);
   const liveMosaic = useMemo(() => activeMosaic(activeClip), [activeClip]);
+  // Mosaic patches paint with the base video's crop window. Keep this descriptor
+  // referentially stable — a fresh object each render would restart the patch
+  // draw loops on every state change.
+  const mosaicFrameBox = useMemo(
+    () => ({ left: frameBox.left, top: frameBox.top, w: frameBox.w, h: frameBox.h }),
+    [frameBox.left, frameBox.top, frameBox.w, frameBox.h],
+  );
+  const mosaicFrameLayout = useMemo(
+    () =>
+      region
+        ? { videoLeft: region.videoLeft, videoTop: region.videoTop, videoW: region.videoW, videoH: region.videoH, rot: region.rot, flipH: region.flipH, flipV: region.flipV }
+        : null,
+    [region?.videoLeft, region?.videoTop, region?.videoW, region?.videoH, region?.rot, region?.flipH, region?.flipV],
+  );
 
   // ── HSL/Curves preview: redraw the graded frame each rAF while active ──
   useEffect(() => {
@@ -1644,6 +1750,8 @@ export default function EditorView() {
       <div className="editor-preview-pane" ref={stageRef}>
         {/* Output aspect box — the export renders exactly this rectangle. */}
         <div
+          data-testid="aspect-box"
+          data-motion-fx={motionCss}
           style={{
             position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h,
             overflow: 'hidden', background: '#000', transform: previewTransform, clipPath: wrapperClipPath,
@@ -1668,7 +1776,10 @@ export default function EditorView() {
                   : undefined,
               }}
             >
-              {region?.needsRegion ? (
+              {/* Base frame — laid out from the SAME crop window the exporter
+                  uses (cover-fit), so preview and burn-in agree for every
+                  aspect, crop, reframe focus and rotation. */}
+              {region ? (
                 <div style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', transform: region.rot ? `rotate(${region.rot}deg)` : undefined, transformOrigin: 'center' }}>
                   <video
                     ref={videoRef}
@@ -1676,9 +1787,10 @@ export default function EditorView() {
                     playsInline
                     onEnded={() => setPlaying(false)}
                     onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
+                    data-testid="base-video"
                     style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', filter: clipFilterStr }}
                   />
-                  {gradeNeeded && <canvas ref={gradeCanvasRef} style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
+                  {gradeNeeded && <canvas ref={gradeCanvasRef} data-testid="grade-canvas" style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
                 </div>
               ) : (
                 <video
@@ -1687,10 +1799,10 @@ export default function EditorView() {
                   playsInline
                   onEnded={() => setPlaying(false)}
                   onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
+                  data-testid="base-video"
                   style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000', filter: clipFilterStr }}
                 />
               )}
-              {!region?.needsRegion && gradeNeeded && <canvas ref={gradeCanvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
             </div>
           </div>
         </div>
@@ -1770,9 +1882,16 @@ export default function EditorView() {
           )}
         {/* Mosaic / privacy patches — same geometry as the export pass */}
         {activeClip && liveMosaic.map((m) => (
-          <MosaicPatch key={m.id} region={m} sourceUrl={activeClip.sourceUrl} mainVideo={videoRef} frameBox={frameBox} />
+          <MosaicPatch
+            key={m.id}
+            region={m}
+            sourceUrl={activeClip.sourceUrl}
+            mainVideo={videoRef}
+            frameBox={mosaicFrameBox}
+            frame={mosaicFrameLayout}
+          />
         ))}
-        {activeClip?.cutout && <CutoutPreview cut={activeClip.cutout} mainVideo={videoRef} frameBox={frameBox} />}
+        {activeClip?.cutout && <CutoutPreview cut={activeClip.cutout} mainVideo={videoRef} frameBox={mosaicFrameBox} />}
         <SplitPreview project={project} mainVideo={videoRef} frameBox={frameBox} />
         {adjustmentWashes.map((w) => (
           <div key={w.id} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2.7, background: w.background }} />
@@ -2710,7 +2829,14 @@ export default function EditorView() {
                     className="btn btn-sm btn-ghost"
                     style={{ padding: '4px 8px', fontSize: 10 }}
                     title={fx.hint}
-                    onClick={() => mutateProject((pr) => addMotionFx(pr, selectedClipId!, newMotionFx(Math.max(selectedClip.timelineStart, tRef.current), Math.min(selectedClip.timelineStart + clipDuration(selectedClip), tRef.current + 1.5), fx.id)))}
+                    onClick={() => {
+                      // Keep the window inside the clip AND make sure it always has length.
+                      const clipStart = selectedClip.timelineStart;
+                      const clipEnd = clipStart + clipDuration(selectedClip);
+                      const start = Math.min(clipEnd - 0.25, Math.max(clipStart, tRef.current));
+                      const end = Math.min(clipEnd, Math.max(start + 1.2, tRef.current + 1.5));
+                      mutateProject((pr) => addMotionFx(pr, selectedClipId!, newMotionFx(start, end, fx.id)));
+                    }}
                   >
                     + {fx.label}
                   </button>
@@ -2726,6 +2852,21 @@ export default function EditorView() {
                     <span className="dim" style={{ fontSize: 9, fontVariantNumeric: 'tabular-nums' }}>{fmtTime(fx.start)} → {fmtTime(fx.end)}</span>
                     <button className="icon-toggle" style={{ width: 18, height: 18 }} title="Remove effect" aria-label="Remove motion effect"
                       onClick={() => mutateProject((pr) => removeMotionFx(pr, selectedClip.id, fx.id))}><Trash2 size={9} /></button>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 4 }}>
+                    <button className="btn btn-sm btn-ghost" style={{ padding: '2px 6px', fontSize: 9 }}
+                      title="Move the playhead into this effect so you can see it"
+                      onClick={() => seek((fx.start + fx.end) / 2)}>
+                      Preview
+                    </button>
+                    <span className="dim" style={{ fontSize: 9 }}>start</span>
+                    <input type="number" step={0.1} min={selectedClip.timelineStart} max={selectedClip.timelineStart + clipDuration(selectedClip)} value={fx.start.toFixed(1)} aria-label="Motion FX start"
+                      style={{ width: 44, fontSize: 9, padding: '1px 4px', background: 'var(--panel)', color: 'var(--text)', border: '1px solid var(--border-strong)', borderRadius: 5 }}
+                      onChange={(e) => { const v = Number(e.target.value); mutateProject((pr) => updateMotionFx(pr, selectedClip.id, fx.id, { start: Math.min(v, fx.end - 0.2) })); }} />
+                    <span className="dim" style={{ fontSize: 9 }}>end</span>
+                    <input type="number" step={0.1} min={selectedClip.timelineStart} max={selectedClip.timelineStart + clipDuration(selectedClip)} value={fx.end.toFixed(1)} aria-label="Motion FX end"
+                      style={{ width: 44, fontSize: 9, padding: '1px 4px', background: 'var(--panel)', color: 'var(--text)', border: '1px solid var(--border-strong)', borderRadius: 5 }}
+                      onChange={(e) => { const v = Number(e.target.value); mutateProject((pr) => updateMotionFx(pr, selectedClip.id, fx.id, { end: Math.max(v, fx.start + 0.2) })); }} />
                   </div>
                   {([['amount', 'Amount', 0, 1, 0.01], ['frequency', 'Speed', 0.2, 8, 0.1], ['fade', 'Fade', 0, 0.45, 0.01]] as const).map(([key, label, min, max, step]) => (
                     <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
