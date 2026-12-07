@@ -1,0 +1,92 @@
+# VN / Capify feature analysis → FrameCast gaps
+
+Source material: the vlognow.me feature set (Video / Text / Audio / AI groups)
+and the Capify changelog for 1.0.2 → 1.1.2. This records what each product does,
+what FrameCast already had, and what this pass built.
+
+A note on tooling: `storytold/craft-anything` was cloned and read as requested.
+It is a Rust "clone any app" agent (crates for `ai`, `engine`, `analysis`,
+`ui-egui`), not a video editor — no codec stack (no ffmpeg/gstreamer/x264/
+symphonia/mp4 anywhere in the workspace) and its own UI says *"The builder gets
+videos as files, not as pictures of their frames."* There was no editor
+architecture in it to extract, and it needs API keys plus a desktop runtime, so
+the analysis below was done directly against the two products and their
+documented behaviour.
+
+## Status at the start of this pass
+
+| Area | Already present |
+| --- | --- |
+| Timeline | Multi-track V2–V5 / A1–A5, trim, split, ripple delete, speed + speed curves, reverse, freeze frame |
+| Transform | Keyframes on overlays and PiP (x/y/scale/rotation/opacity) with ease curves |
+| Colour | 11 CSS filter presets, HSL ranges, RGB curves, adjust (brightness/contrast/saturation/temperature/tint) |
+| Privacy | Mosaic (pixel/blur/hex/triangle), chroma key, cutout, masking |
+| Motion | 8 motion FX kinds with envelope, Ken Burns on photos, auto-zoom, stabilisation |
+| Layers | Stickers/GIFs, shapes, PiP, adjustment layers, split-screen, text templates |
+| Audio | Music, SFX library, voice effects, denoise, speed/pitch |
+| Captions | 166 styles / 18 categories, 5 layers, word/line timing, SRT/VTT handling |
+
+## Gaps this pass closed
+
+### 1. Caption placement and layering (Capify 1.1.1)
+
+Capify: *"Any layer can go over the captions: in its Adjust box, Captions > Over them"*,
+plus a caption position control.
+
+Built:
+- `Project.captionSettings { y, overLayers }`
+- Export paints captions in one of two places: before PiP/overlays (default,
+  the historical order) or after everything when `overLayers` is on
+- Preview mirrors it by swapping z-index between the caption layer and the
+  overlay canvas
+- `drawCaptionSegment` gained an `anchor` option, and the caption block is
+  clamped inside the frame so it cannot run off the top or bottom
+
+### 2. Blend modes (Capify 1.1.0: "Opacity and blend mode … and 13 more")
+
+Built `lib/fx/blend.ts` with all 16 modes and a `blendOperation()` mapping onto
+`globalCompositeOperation`, so preview and export share one table. `normal` maps
+to `source-over` deliberately — `normal` is a newer spec value that older
+browsers reject, and `source-over` is the identical result. Wired into overlays
+and PiP with a picker in the layer inspector.
+
+### 3. End fades (Capify 1.1.0)
+
+- `Project.fadeToBlack` — applied last in the export frame, so it darkens
+  captions and overlays too, with a matching preview veil
+- `Project.audioFadeOut` — scheduled on the export master gain, so it survives
+  the whole take
+
+### 4. Bug fixed while verifying
+
+Adding a sticker or shape never selected it, so its inspector never opened and
+the new blend picker was unreachable. The layer id is now minted by the caller
+and passed to `addOverlay`; reading it back from the reducer's return value
+races the render's stale `project`.
+
+## Still open, and why
+
+| Capify / VN feature | Status | Reason |
+| --- | --- | --- |
+| Colour grade: 16 look tiles showing *your own* video on hover | Partial | We have 11 CSS presets and RGB curves, but no per-tile live thumbnails |
+| `.cube` LUT import | Not built | Needs a LUT parser + 3D interpolation in `applyColorGrade`; well-scoped, good next candidate |
+| 22 in/out layer animations | Not built | Our transitions exist but per-layer entrance/exit presets do not |
+| Image layers (PNG/JPG/WebP logo) | Not built | Needs decode + the same blend/opacity path PiP already has |
+| Gradient layers | Not built | Capify 1.1.1; canvas gradient fill + keyframes |
+| Subtitle export as WebVTT | Not built | SRT path exists; VTT is a format swap on the same writer |
+| Per-clip hide + per-audio-row mute | Not built | Track `muted` exists; per-row eye/mute UI does not |
+| "AI models download once / keep on device" | Out of scope | Concerns Capify's hosted model cache, not a local editor |
+| IDM-safe sound loading, export retry on network loss | Out of scope | Workarounds for their server-hosted media model |
+| PWA offline install, hosted AI (avatar, TTS, upscale, colorize) | Out of scope | Requires a server; explicitly excluded from this project |
+
+## Verification for this pass
+
+- `npx tsc --noEmit` clean
+- `npm run smoke` — all pass, including 7 new assertions
+- `npm run build` ✓, `npm run verify` 7/7
+- Browser (real Chromium, real webcam footage):
+  - caption position / over-layers / both fade controls present, no page errors
+  - fade-to-black measured at playhead 9.8 s of 10 s with a 3 s fade:
+    veil opacity **0.933**, matching `1 − (10 − 9.8)/3`; screenshot near-black
+  - blend picker: **16 options**, selecting `screen` sticks
+  - screenshots: `cap_end.png` (fade), `cap_blend_vis.png` (star layer + blend)
