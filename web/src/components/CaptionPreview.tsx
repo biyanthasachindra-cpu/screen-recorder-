@@ -239,6 +239,7 @@ export function CaptionStack({
   timing,
   fontScale = 1,
   sizeVw,
+  anchor,
 }: {
   captions: CaptionSegment[];
   t: number;
@@ -246,6 +247,8 @@ export function CaptionStack({
   timing: 'word' | 'line';
   fontScale?: number;
   sizeVw?: number;
+  /** 0..1 vertical anchor (0 = top). Undefined keeps the historical bottom stack. */
+  anchor?: number;
 }) {
   const visible = captions.filter((s) => {
     const start = s.words[0]?.start ?? 0;
@@ -258,7 +261,14 @@ export function CaptionStack({
   return (
     <>
       {extras.map((seg) => (
-        <div key={seg.id} className="caption-overlay secondary" style={{ bottom: `${17 + captionLayerIndex(seg.layer) * 13}%` }}>
+        <div
+          key={seg.id}
+          className="caption-overlay secondary"
+          style={{
+            bottom: `${17 + captionLayerIndex(seg.layer) * 13}%`,
+            ...(anchor != null ? { bottom: 'auto', top: `${anchor * 100 - 8 - captionLayerIndex(seg.layer) * 13}%` } : null),
+          }}
+        >
           <CaptionLine
             seg={seg}
             t={t}
@@ -270,7 +280,10 @@ export function CaptionStack({
         </div>
       ))}
       {primary && (
-        <div className="caption-overlay primary">
+        <div
+          className="caption-overlay primary"
+          style={anchor != null ? { bottom: 'auto', top: `${anchor * 100 - 8}%` } : undefined}
+        >
           <CaptionLine
             seg={primary}
             t={t}

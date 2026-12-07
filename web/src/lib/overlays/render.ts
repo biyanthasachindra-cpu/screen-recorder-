@@ -5,6 +5,7 @@ import type { PipClip, TimedOverlay } from '../../types';
 import { drawShape, SHAPE_DEFAULT_COLOR } from './shapes';
 import { loadGif, frameIndexAt } from './gif';
 import { sampleKeyframes } from '../timeline/keyframes';
+import { blendOperation } from '../fx/blend';
 
 /** Draw a PiP frame sampled through its keyframes. Shared by export and preview.
  *  Caller is responsible for seeking `source` to the pip-local time. */
@@ -13,7 +14,7 @@ export function drawPipSampled(
   source: CanvasImageSource,
   srcW: number,
   srcH: number,
-  pip: Pick<PipClip, 'id' | 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'keyframes'>,
+  pip: Pick<PipClip, 'id' | 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'keyframes' | 'blendMode'>,
   t: number,
   frameW: number,
   frameH: number,
@@ -43,6 +44,10 @@ export function drawPipSampled(
   ctx.save();
   roundRectPath(ctx, -w / 2, -h / 2, w, h, r);
   ctx.clip();
+  // Blend the PiP layer against what is already on the canvas.
+  if (pip.blendMode && pip.blendMode !== 'normal') {
+    ctx.globalCompositeOperation = blendOperation(pip.blendMode);
+  }
   ctx.drawImage(source, -w / 2, -h / 2, w, h);
   ctx.restore();
   ctx.strokeStyle = 'rgba(255,255,255,0.18)';
@@ -122,6 +127,10 @@ export async function drawOverlays(
     ctx.rotate((prot * Math.PI) / 180);
     if (overlay.flipH) ctx.scale(-1, 1);
     ctx.globalAlpha = opacity;
+    // Layer blend (Capify ships 16 modes on image/video layers).
+    if (overlay.blendMode && overlay.blendMode !== 'normal') {
+      ctx.globalCompositeOperation = blendOperation(overlay.blendMode);
+    }
 
     if (overlay.kind === 'shape') {
       drawShape(ctx, overlay.shape ?? 'star', size, overlay.color ?? SHAPE_DEFAULT_COLOR);

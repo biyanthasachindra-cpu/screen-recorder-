@@ -12,6 +12,14 @@ export interface CaptionWord {
   corrected?: boolean;
 }
 
+/** Global caption placement / layering (Capify: "Captions > Over them"). */
+export interface CaptionSettings {
+  /** Vertical anchor as a fraction of frame height, 0 = top, 1 = bottom. */
+  y: number;
+  /** Draw captions above PiP / overlays / layers instead of beneath them. */
+  overLayers: boolean;
+}
+
 export interface CaptionSegment {
   id: string;
   words: CaptionWord[];
@@ -327,6 +335,7 @@ export interface TimedOverlay {
   opacity?: number; // 0..1, defaults 1
   keyframes?: PropertyKeyframe[]; // animated x/y/scale/rotation/opacity
   glow?: StickerGlow | null; // soft halo that follows the sticker (body-fx look)
+  blendMode?: import('./lib/fx/blend').BlendMode; // layer blend (Capify: 16 modes)
 }
 
 export interface PipClip {
@@ -341,6 +350,7 @@ export interface PipClip {
   rotation?: number; // degrees
   opacity?: number; // 0..1, defaults 1
   keyframes?: PropertyKeyframe[]; // animated x/y/scale/rotation/opacity
+  blendMode?: import('./lib/fx/blend').BlendMode; // layer blend (Capify: 16 modes)
 }
 
 export type TrackKind = 'video' | 'audio';
@@ -451,6 +461,11 @@ export interface Project {
   tracks?: TimelineTrack[]; // multi-track lanes (V2..V5 / A1..A5); V1 = clips[]
   split?: SplitScreen | null; // split-screen / collage layout
   adjustments?: AdjustmentLayer[]; // adjustment layers (above tracks, below overlays)
+  captionSettings?: CaptionSettings; // global caption placement + layering
+  /** Fade the picture to black over the last N seconds (0 or absent = off). */
+  fadeToBlack?: number;
+  /** Fade the program audio out over the last N seconds (0 or absent = off). */
+  audioFadeOut?: number;
 }
 
 export type BeatId = 'kick' | 'snare' | 'hat';

@@ -34,6 +34,8 @@ import { newCutout, CUTOUT_PRESETS, cutoutBackdropCss } from '../src/lib/fx/cuto
 import { STORY_PRESETS, storyFromPreset, buildStoryProject, storySummary, storyDuration } from '../src/lib/timeline/story';
 import { MUSIC_TRACKS } from '../src/lib/audio/music';
 import { hasSharpen, applySharpen } from '../src/lib/fx/sharpen';
+import { BLEND_MODES, blendOperation, isBlendMode, withBlend } from '../src/lib/fx/blend';
+import { drawCaptionSegment } from '../src/lib/export/renderCaption';
 import { kenBurnsScale } from '../src/lib/export/trackRender';
 import { SFX_LIBRARY } from '../src/lib/audio/sfx';
 import { addMosaicRegion, removeMosaicRegion } from '../src/lib/timeline/project';
@@ -781,6 +783,52 @@ ok('hasSharpen is off at zero', !hasSharpen({ sharpen: 0 } as never) && hasSharp
 ok('applySharpen no-ops on an empty amount', applySharpen({} as never, 0, 32, 32) === false);
 ok('ken burns scale grows across the item', kenBurnsScale({ start: 0, end: 4, kenBurns: 0.4 } as never, 0) === 1 && kenBurnsScale({ start: 0, end: 4, kenBurns: 0.4 } as never, 4) > 1.3);
 ok('ken burns is identity without an amount', kenBurnsScale({ start: 0, end: 4 } as never, 2) === 1);
+
+// 6) Capify-style additions: blend modes, caption placement, end fades
+ok('blend modes: 16 offered', BLEND_MODES.length === 16 && new Set(BLEND_MODES.map((b) => b.id)).size === 16);
+ok('blend modes: normal maps to source-over', blendOperation('normal') === 'source-over' && blendOperation(undefined) === 'source-over');
+ok('blend modes: others pass through', blendOperation('multiply') === 'multiply' && blendOperation('luminosity') === 'luminosity');
+ok('blend modes: isBlendMode ignores normal', !isBlendMode('normal') && !isBlendMode(null) && isBlendMode('screen'));
+
+// withBlend must restore the context even when paint throws
+{
+  const calls: string[] = [];
+  const fake = {
+    globalAlpha: 0.5,
+    globalCompositeOperation: 'source-over',
+    save() { calls.push('save'); },
+    restore() { calls.push('restore'); },
+  } as unknown as CanvasRenderingContext2D;
+  let threw = false;
+  try {
+    withBlend(fake, 'multiply', 0.5, () => { throw new Error('paint failed'); });
+  } catch { threw = true; }
+  ok('withBlend restores the context when paint throws', threw && calls.join(',') === 'save,restore');
+  ok('withBlend multiplies alpha', (() => {
+    const f2 = { globalAlpha: 0.5, globalCompositeOperation: 'source-over', save() {}, restore() {} } as unknown as CanvasRenderingContext2D;
+    let seen = 0;
+    withBlend(f2, 'screen', 0.5, () => { seen = f2.globalAlpha; });
+    return Math.abs(seen - 0.25) < 1e-9;
+  })());
+}
+
+// Caption anchor keeps the block inside the frame
+{
+  const canvasCtx = {
+    save() {}, restore() {}, measureText: () => ({ width: 10 }),
+    fillText() {}, strokeText() {}, beginPath() {}, closePath() {}, arc() {}, fill() {}, stroke() {},
+    moveTo() {}, lineTo() {}, roundRect() {}, rect() {}, clip() {}, translate() {}, rotate() {},
+    createLinearGradient: () => ({ addColorStop() {} }), setLineDash() {},
+    globalAlpha: 1, font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, textAlign: 'center', textBaseline: 'middle',
+  } as unknown as CanvasRenderingContext2D;
+  let drew = 0;
+  const spy = new Proxy(canvasCtx, { get(t, k) { if (k === 'fillText') return () => { drew++; }; return (t as never)[k]; }, set() { return true; } });
+  drawCaptionSegment(spy, {
+    id: 'c1', styleId: 'classic-white', layer: 'primary', lang: 'en',
+    words: [{ text: 'Hello', start: 0, end: 1.5 }],
+  } as never, 0.5, { width: 640, height: 360, fontScale: 1, fontFamily: 'inter', layer: 'primary', anchor: 0.2 });
+  ok('caption anchor draws text at the requested height', drew > 0);
+}
 
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 

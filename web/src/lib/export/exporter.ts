@@ -188,6 +188,17 @@ export async function exportVideo(
   const elementSource = audioCtx.createMediaElementSource(sourceVideo);
   const gain = audioCtx.createGain();
   gain.gain.value = 1;
+  // Program audio fade-out — the master gain ramps to silence across the last
+  // `project.audioFadeOut` seconds. Scheduled once, so it survives the whole take.
+  const audioFade = Math.max(0, Math.min(10, project.audioFadeOut ?? 0));
+  if (audioFade > 0) {
+    const end = Math.max(0.01, project.duration);
+    const start = Math.max(0, end - audioFade);
+    const now = audioCtx.currentTime;
+    gain.gain.setValueAtTime(1, now + start);
+    gain.gain.linearRampToValueAtTime(0.0001, now + end);
+  }
+
   // Program audio: when the user has prepared processed audio (denoise +
   // voice effect), the element is muted and the processed buffer is scheduled
   // instead — it is already rate-matched to the timeline.
@@ -1126,39 +1137,64 @@ async function drawFrame(
   }
 
   // ── Captions ───────────────────────────────────────────────────────────────
-  if (settings.burnCaptions) {
-    if (settings.secondaryLayer) {
-      const secondary = project.captions.find(
-        (s) =>
-          s.layer === 'secondary' &&
-          t >= s.words[0]?.start - 0.1 &&
-          t <= (s.words[s.words.length - 1]?.end ?? 0) + 0.15,
-      );
-      if (secondary) {
-        drawCaptionSegment(ctx, secondary, t, { width, height, fontScale: 1.0, fontFamily, layer: 'secondary', timing: captionTiming });
-      }
-      // Stack any extra translation layers above (layer3..layer5)
-      for (const layerId of LAYER_STACK) {
-        if (layerId === 'primary' || layerId === 'secondary') continue;
-        const extra = project.captions.find(
+  // Capify "Captions > Over them": by default captions sit above the video but
+  // below PiP/overlays (as they always have). When enabled they are painted last.
+  const captionsOverLayers = Boolean(project.captionSettings?.overLayers);
+  const captionAnchor = project.captionSettings?.y;
+  const paintCaptions = () => {
+    if (!settings.burnCaptions) return;
+      if (settings.secondaryLayer) {
+        const secondary = project.captions.find(
           (s) =>
-            s.layer === layerId &&
+            s.layer === 'secondary' &&
             t >= s.words[0]?.start - 0.1 &&
             t <= (s.words[s.words.length - 1]?.end ?? 0) + 0.15,
         );
-        if (extra) {
-          drawCaptionSegment(ctx, extra, t, { width, height, fontScale: 1.0, fontFamily, layer: layerId, timing: captionTiming });
+        if (secondary) {
+          drawCaptionSegment(ctx, secondary, t, { width, height, fontScale: 1.0, fontFamily, layer: 'secondary', timing: captionTiming, anchor: captionAnchor });
+        }
+        // Stack any extra translation layers above (layer3..layer5)
+        for (const layerId of LAYER_STACK) {
+          if (layerId === 'primary' || layerId === 'secondary') continue;
+          const extra = project.captions.find(
+            (s) =>
+              s.layer === layerId &&
+              t >= s.words[0]?.start - 0.1 &&
+              t <= (s.words[s.words.length - 1]?.end ?? 0) + 0.15,
+          );
+          if (extra) {
+            drawCaptionSegment(ctx, extra, t, { width, height, fontScale: 1.0, fontFamily, layer: layerId, timing: captionTiming, anchor: captionAnchor });
+          }
         }
       }
-    }
-    if (primary && !settings.textBehindPerson) {
-      drawCaptionSegment(ctx, primary, t, { width, height, fontScale: 1.0, fontFamily, layer: 'primary', timing: captionTiming });
-    }
-  }
+      if (primary && !settings.textBehindPerson) {
+        drawCaptionSegment(ctx, primary, t, { width, height, fontScale: 1.0, fontFamily, layer: 'primary', timing: captionTiming, anchor: captionAnchor });
+      }
+  };
+  if (!captionsOverLayers) paintCaptions();
+
+  // ── Captions painted above the layers ─────────────────────────────────────
+  if (captionsOverLayers) paintCaptions();
 
   // ── Text templates (designed cards) ────────────────────────────────────────
   if (project.textTemplate) {
     drawTextTemplate(ctx, project.textTemplate, { width, height, time: t });
+  }
+
+  // ── Fade to black (Capify: video fade at the end) ──────────────────────────
+  // Applied last so it also darkens captions and overlays, and exported.
+  const fade = Math.max(0, Math.min(5, project.fadeToBlack ?? 0));
+  if (fade > 0) {
+    const total = Math.max(0.001, project.duration ?? t);
+    const remaining = total - t;
+    if (remaining < fade) {
+      const k = Math.max(0, Math.min(1, 1 - remaining / fade));
+      ctx.save();
+      ctx.globalAlpha = k;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+    }
   }
 
   // ── Watermark ──────────────────────────────────────────────────────────────

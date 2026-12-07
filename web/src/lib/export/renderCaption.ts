@@ -14,6 +14,8 @@ export interface CaptionDrawOptions {
   fontFamily: string;
   layer: string;
   timing?: 'word' | 'line';
+  /** Vertical anchor 0..1 (0 = top edge, 1 = bottom edge). Default = bottom stack. */
+  anchor?: number;
 }
 
 const MAX_LINE_CHARS = 34;
@@ -96,7 +98,14 @@ export function drawCaptionSegment(
   const stack = captionLayerIndex(layer);
   const baseOffset = height * 0.085;
   const perLayer = height * 0.078; // primary sits lowest; each extra layer nudges up
-  const anchorY = height - baseOffset - blockHeight / 2 - Math.min(stack, 4) * perLayer;
+  // An explicit anchor moves the whole caption block; layers still stack from it.
+  const anchorY =
+    opts.anchor != null
+      ? Math.min(
+          height - blockHeight / 2 - 2,
+          Math.max(blockHeight / 2 + 2, opts.anchor * height - Math.min(stack, 4) * perLayer),
+        )
+      : height - baseOffset - blockHeight / 2 - Math.min(stack, 4) * perLayer;
 
   let charBudget = typedChars;
 

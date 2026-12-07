@@ -47,6 +47,7 @@ import {
   Waves,
   Activity,
   Type,
+  Sunset,
   AudioWaveform,
   Drum,
   LayoutTemplate,
@@ -99,6 +100,7 @@ import { setClipMask, setClipStabilization, setReframeFocus, setReframeFocusMap,
 import { drawTextTemplate } from '../lib/text/renderTemplate';
 import { SPLIT_LAYOUTS, ensureSplit } from '../lib/fx/splitScreen';
 import { MOSAIC_STYLES, newMosaicRegion, activeMosaic, mosaicCss } from '../lib/fx/mosaic';
+import { BLEND_MODES, type BlendMode } from '../lib/fx/blend';
 import { MOTION_FX, newMotionFx, activeMotionFx, sampleMotionFxStack, motionFxCss } from '../lib/fx/motionFx';
 import { CUTOUT_PRESETS, newCutout, cutoutBackdropCss, renderCutoutPreview } from '../lib/fx/cutout';
 import { STORY_PRESETS, storyFromPreset, buildStoryProject, storySummary, storyDuration, type StoryPlan } from '../lib/timeline/story';
@@ -1079,6 +1081,13 @@ export default function EditorView() {
     return fx.length ? sampleMotionFxStack(fx, t) : null;
   }, [activeClip, selectedClip, t]);
   const motionCss = liveMotion ? motionFxCss(liveMotion) : 'none';
+  const captionsOverLayers = Boolean(project.captionSettings?.overLayers);
+  // Fade to black — mirrors the export so the last frames match exactly.
+  const fadeBlackSeconds = Math.max(0, Math.min(5, project.fadeToBlack ?? 0));
+  const fadeBlackAlpha =
+    fadeBlackSeconds > 0
+      ? Math.max(0, Math.min(1, 1 - (Math.max(0.001, project.duration) - t) / fadeBlackSeconds))
+      : 0;
   const previewTransform = useMemo(() => {
     const base = wrapperTransform === 'none' ? '' : wrapperTransform;
     return [base, motionCss === 'none' ? '' : motionCss].filter(Boolean).join(' ') || undefined;
@@ -1483,17 +1492,28 @@ export default function EditorView() {
     pipDragRef.current = null;
   };
 
+  // Adding a layer selects it, so its inspector (blend, keyframes, colour) opens
+  // straight away instead of the user having to hunt for it on the canvas.
+  // Adding a layer selects it, so its inspector (blend, keyframes, colour) opens
+  // straight away. The id is minted here and handed to addOverlay: reading it
+  // back from the reducer's return value would race the render's stale project.
   const addStickerOverlay = (sticker: GiphySticker) => {
+    const id = uid('ov');
     mutateProject((p) =>
-      addOverlay(p, { kind: 'gif', url: sticker.url, start: tRef.current, end: tRef.current + 3, x: 0.5, y: 0.3, scale: 0.6, rotation: 0 }),
+      addOverlay(p, { id, kind: 'gif', url: sticker.url, start: tRef.current, end: tRef.current + 3, x: 0.5, y: 0.3, scale: 0.6, rotation: 0 }),
     );
+    setSelectedOverlayId(id);
+    setSelectedPipId(null);
     toast('success', 'Sticker added at the playhead');
   };
 
   const addShapeOverlay = (shape: (typeof SHAPES)[number]['id']) => {
+    const id = uid('ov');
     mutateProject((p) =>
-      addOverlay(p, { kind: 'shape', shape, color: SHAPE_DEFAULT_COLOR, start: tRef.current, end: tRef.current + 3, x: 0.5, y: 0.35, scale: 0.55, rotation: 0 }),
+      addOverlay(p, { id, kind: 'shape', shape, color: SHAPE_DEFAULT_COLOR, start: tRef.current, end: tRef.current + 3, x: 0.5, y: 0.35, scale: 0.55, rotation: 0 }),
     );
+    setSelectedOverlayId(id);
+    setSelectedPipId(null);
     toast('success', 'Shape added at the playhead');
   };
 
@@ -1903,13 +1923,13 @@ export default function EditorView() {
             onPointerMove={onOverlayPointerMove}
             onPointerUp={onOverlayPointerUp}
             onPointerCancel={onOverlayPointerUp}
-            style={{ position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h, zIndex: 3, touchAction: 'none', cursor: selectedOverlayId ? 'move' : 'default' }}
+            style={{ position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h, zIndex: captionsOverLayers ? 3 : 5, touchAction: 'none', cursor: selectedOverlayId ? 'move' : 'default' }}
             aria-label="Timed overlays — drag to reposition"
           />
         )}
         {/* Live captions — same renderer as the Captions page and the export */}    
         <div
-          style={{ position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h, zIndex: 4, pointerEvents: 'none', overflow: 'hidden' }}
+          style={{ position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h, zIndex: captionsOverLayers ? 4 : 6, pointerEvents: 'none', overflow: 'hidden' }}
           aria-label="Caption preview"
         >
           <CaptionStack
@@ -1919,9 +1939,17 @@ export default function EditorView() {
             timing={settings.captionTiming}
             fontScale={settings.captionFontScale * (frameBox.h / Math.max(240, stageSize.h))}
             sizeVw={(frameBox.w / Math.max(320, window.innerWidth || 1280)) * 2.6 * settings.captionFontScale}
+            anchor={project.captionSettings?.y}
           />
         </div>
         {overlayStyle && <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', ...overlayStyle }} />}
+        {fadeBlackAlpha > 0 && (
+          <div
+            data-testid="fade-to-black"
+            aria-hidden
+            style={{ position: 'absolute', inset: 0, background: '#000', opacity: fadeBlackAlpha, pointerEvents: 'none', zIndex: 7 }}
+          />
+        )}
         {primaryCaptionCount === 0 && (
           <button
             className="lane-empty"
@@ -2549,6 +2577,17 @@ export default function EditorView() {
                   onSetEase={(kfId, ease) => mutateProject((p) => setKeyframeEase(p, 'overlay', ov.id, kfId, ease))}
                   onSetCurve={(kfId, curve) => mutateProject((p) => setKeyframeCurve(p, 'overlay', ov.id, kfId, curve))}
                 />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                  <span className="dim" style={{ fontSize: 9.5 }}>Blend</span>
+                  <select
+                    aria-label="Overlay blend mode"
+                    value={ov.blendMode ?? 'normal'}
+                    onChange={(e) => mutateProject((p) => updateOverlay(p, ov.id, { blendMode: e.target.value as BlendMode }))}
+                    style={{ flex: 1, fontSize: 9.5, padding: '2px 4px', background: 'var(--panel)', color: 'var(--text)', border: '1px solid var(--border-strong)', borderRadius: 5 }}
+                  >
+                    {BLEND_MODES.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
+                  </select>
+                </div>
                 {ov.kind === 'shape' && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
                     <span className="dim" style={{ fontSize: 9.5 }}>Colour</span>
@@ -2929,6 +2968,52 @@ export default function EditorView() {
           ) : (
             <p className="faint" style={{ fontSize: 10 }}>Select a clip to add mosaic patches.</p>
           )}
+        </div>
+
+        {/* End fades — Capify: fade picture to black + sound out */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Sunset size={12} /> End fades <span style={{ color: 'var(--text-faint)' }}>· finish</span></div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span className="dim" style={{ fontSize: 9, width: 42 }}>Picture</span>
+            <input type="range" min={0} max={5} step={0.1}
+              value={project.fadeToBlack ?? 0}
+              aria-label="Fade picture to black"
+              onChange={(e) => mutateProject((pr) => ({ ...pr, fadeToBlack: Number(e.target.value) }))}
+              style={{ flex: 1 }} />
+            <span className="dim" style={{ fontSize: 9, width: 30, textAlign: 'right' }}>{(project.fadeToBlack ?? 0).toFixed(1)}s</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+            <span className="dim" style={{ fontSize: 9, width: 42 }}>Sound</span>
+            <input type="range" min={0} max={5} step={0.1}
+              value={project.audioFadeOut ?? 0}
+              aria-label="Fade sound out"
+              onChange={(e) => mutateProject((pr) => ({ ...pr, audioFadeOut: Number(e.target.value) }))}
+              style={{ flex: 1 }} />
+            <span className="dim" style={{ fontSize: 9, width: 30, textAlign: 'right' }}>{(project.audioFadeOut ?? 0).toFixed(1)}s</span>
+          </div>
+          <p className="faint" style={{ fontSize: 9, marginTop: 4, lineHeight: 1.45 }}>Picture fade darkens the last frames in the preview and the export; sound fade is applied to the exported mix.</p>
+        </div>
+
+        {/* Captions placement — Capify: captions over the layers */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Type size={12} /> Captions <span style={{ color: 'var(--text-faint)' }}>· placement</span></div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span className="dim" style={{ fontSize: 9 }}>Height</span>
+            <input type="range" min={0.06} max={0.94} step={0.01}
+              value={project.captionSettings?.y ?? 0.915}
+              aria-label="Caption vertical position"
+              onChange={(e) => mutateProject((pr) => ({ ...pr, captionSettings: { ...(pr.captionSettings ?? { y: 0.915, overLayers: true }), y: Number(e.target.value) } }))}
+              style={{ flex: 1 }} />
+            <span className="dim" style={{ fontSize: 9, width: 26, textAlign: 'right' }}>{Math.round((project.captionSettings?.y ?? 0.915) * 100)}%</span>
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 10 }}>
+            <input type="checkbox"
+              checked={project.captionSettings?.overLayers ?? true}
+              aria-label="Captions over the layers"
+              onChange={(e) => mutateProject((pr) => ({ ...pr, captionSettings: { ...(pr.captionSettings ?? { y: 0.915, overLayers: true }), overLayers: e.target.checked } }))} />
+            Draw captions over stickers &amp; PiP
+          </label>
+          <p className="faint" style={{ fontSize: 9, marginTop: 4, lineHeight: 1.45 }}>Same placement in the preview and the export.</p>
         </div>
 
         {/* Cutout — AI background replacement */}
