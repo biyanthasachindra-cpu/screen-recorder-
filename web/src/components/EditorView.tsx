@@ -1044,8 +1044,10 @@ export default function EditorView() {
   const [giphyKeySaved, setGiphyKeySaved] = useState(() => Boolean(readGiphyKey()));
   const overlayDragRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
   const pipPreviewCacheRef = useRef(new Map<string, HTMLVideoElement>());
+  const pipImagePreviewRef = useRef(new Map<string, HTMLImageElement>());
   const pipDragRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
   const pipFileRef = useRef<HTMLInputElement | null>(null);
+  const pipImageFileRef = useRef<HTMLInputElement | null>(null);
   const [selectedPipId, setSelectedPipId] = useState<string | null>(null);
   const [storyPlan, setStoryPlan] = useState<StoryPlan | null>(null);
   const shapeThumbs = useMemo(() => Object.fromEntries(SHAPES.map((s) => [s.id, shapeThumbnail(s.id, SHAPE_DEFAULT_COLOR, 40)])) as Record<string, string | null>, []);
@@ -1194,6 +1196,19 @@ export default function EditorView() {
       const tt = tRef.current;
       for (const pip of project.pip ?? []) {
         if (tt < pip.start || tt > pip.end) continue;
+        // Still-image layer: decode once, draw every frame.
+        if (pip.media === 'image') {
+          let img = pipImagePreviewRef.current.get(pip.id);
+          if (!img) {
+            img = new Image();
+            img.src = pip.url;
+            pipImagePreviewRef.current.set(pip.id, img);
+          }
+          if (img.complete && img.naturalWidth > 0) {
+            drawPipSampled(ctx, img, img.naturalWidth, img.naturalHeight, pip, tt, w, h, { selectedId: selectedPipId, highlight: true });
+          }
+          continue;
+        }
         const cache = pipPreviewCacheRef.current;
         let v = cache.get(pip.id);
         if (!v) {
@@ -1624,6 +1639,43 @@ export default function EditorView() {
       URL.revokeObjectURL(url);
       toast('error', 'Could not read that file');
     };
+  };
+
+  // Image layer (logo / overlay art): same layer type as PiP, so it inherits
+  // position, scale, rotation, opacity, keyframes and blend for free.
+  const importImageFile = (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      toast('error', 'That file is not a PNG, JPG or WebP image');
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const id = uid('pip');
+      const span = Math.min(8, Math.max(3, project.duration ? project.duration - tRef.current : 5));
+      mutateProject((pr) =>
+        addPipClip(pr, {
+          id,
+          name: file.name.replace(/\.[^.]+$/, ''),
+          url,
+          media: 'image',
+          start: tRef.current,
+          end: tRef.current + span,
+          x: 0.5,
+          y: 0.5,
+          scale: 0.4,
+          opacity: 1,
+        }),
+      );
+      setSelectedPipId(id);
+      setSelectedOverlayId(null);
+      toast('success', 'Image layer added — drag or scale it in the preview');
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      toast('error', 'Could not read that image');
+    };
+    img.src = url;
   };
 
   const importPipFile = (file: File) => {
@@ -2871,9 +2923,23 @@ export default function EditorView() {
             aria-hidden
             onChange={(e) => { const f = e.target.files?.[0]; if (f) importPipFile(f); e.target.value = ''; }}
           />
-          <button className="btn btn-sm btn-ghost btn-block" onClick={() => pipFileRef.current?.click()} style={{ marginBottom: 6 }}>
-            Import PiP video…
-          </button>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+            <button className="btn btn-sm btn-ghost" style={{ flex: 1 }} onClick={() => pipFileRef.current?.click()}>
+              Import PiP video…
+            </button>
+            <button className="btn btn-sm btn-ghost" style={{ flex: 1 }} onClick={() => pipImageFileRef.current?.click()}>
+              Add image…
+            </button>
+          </div>
+          <input
+            ref={pipImageFileRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            data-testid="image-layer-input"
+            style={{ display: 'none' }}
+            aria-hidden
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) importImageFile(f); e.target.value = ''; }}
+          />
           {(project.pip ?? []).map((pip) => (
             <div
               key={pip.id}
@@ -2883,8 +2949,9 @@ export default function EditorView() {
               onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { setSelectedPipId(pip.id); setSelectedOverlayId(null); } }}
               style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, padding: '5px 8px', borderRadius: 6, border: '1px solid', borderColor: selectedPipId === pip.id ? 'var(--gold-border)' : 'var(--border-strong)', background: selectedPipId === pip.id ? 'rgba(245,197,24,0.08)' : 'var(--panel-2)', cursor: 'pointer', marginBottom: 4 }}
             >
-              <MonitorPlay size={11} color="#6fa8ff" style={{ flexShrink: 0 }} />
+              <MonitorPlay size={11} color={pip.media === 'image' ? '#f5c518' : '#6fa8ff'} style={{ flexShrink: 0 }} />
               <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pip.name}</span>
+              {pip.media === 'image' && <span className="dim" style={{ fontSize: 8.5, padding: '0 4px', border: '1px solid var(--border-strong)', borderRadius: 4 }}>IMG</span>}
               <span className="dim" style={{ fontSize: 9, fontVariantNumeric: 'tabular-nums' }}>{pip.start.toFixed(1)}–{pip.end.toFixed(1)}s</span>
               <button className="icon-toggle" style={{ width: 20, height: 20 }} onClick={(e) => { e.stopPropagation(); URL.revokeObjectURL(pip.url); mutateProject((p) => removePipClip(p, pip.id)); if (selectedPipId === pip.id) setSelectedPipId(null); }} title="Remove PiP clip" aria-label="Remove PiP clip">
                 <Trash2 size={11} />

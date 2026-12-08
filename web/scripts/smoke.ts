@@ -921,6 +921,29 @@ ${Array.from({ length: 8 }, (_, i) => {
   ok('clearLuts empties the registry', listLuts().length === 0);
 }
 
+// 9) Image layers
+{
+  const proj = emptyProject('img');
+  const withImg = addPipClip(proj, {
+    id: 'pip-img', name: 'logo', url: 'blob:x', media: 'image',
+    start: 0, end: 5, x: 0.5, y: 0.5, scale: 0.4,
+  } as never);
+  ok('image layer is stored on the pip list', (withImg.pip ?? []).length === 1);
+  ok('image layer keeps its media kind', withImg.pip[0].media === 'image');
+  const video = addPipClip(proj, {
+    id: 'pip-vid', name: 'clip', url: 'blob:y', start: 0, end: 5, x: 0.5, y: 0.5, scale: 0.4,
+  } as never);
+  ok('a plain pip layer defaults to no media flag', video.pip[0].media === undefined);
+  ok('image layer clamps scale like a video layer', (() => {
+    const s = addPipClip(proj, { id: 'big', name: 'x', url: 'b', media: 'image', start: 0, end: 1, x: 0.5, y: 0.5, scale: 5 } as never);
+    return s.pip[0].scale === 0.9;
+  })());
+  ok('image layer accepts a blend mode', (() => {
+    const b = addPipClip(proj, { id: 'bl', name: 'x', url: 'b', media: 'image', blendMode: 'screen', start: 0, end: 1, x: 0.5, y: 0.5, scale: 0.3 } as never);
+    return b.pip[0].blendMode === 'screen';
+  })());
+}
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 
 process.exit(failures === 0 ? 0 : 1);

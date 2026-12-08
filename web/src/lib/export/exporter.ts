@@ -658,6 +658,24 @@ function drawBackdrop(
 // ── Picture-in-picture (second video source) ────────────────────────────────
 const pipVideoCache = new Map<string, HTMLVideoElement>();
 
+const pipImageCache = new Map<string, HTMLImageElement>();
+
+/** Decode a still-image layer (PNG/JPG/WebP) once and cache the element. */
+async function getPipImage(pip: PipClip): Promise<HTMLImageElement | null> {
+  const cached = pipImageCache.get(pip.id);
+  if (cached) return cached;
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = pip.url;
+  try {
+    await img.decode();
+    pipImageCache.set(pip.id, img);
+    return img;
+  } catch {
+    return null;
+  }
+}
+
 async function getPipVideo(pip: PipClip): Promise<HTMLVideoElement | null> {
   const cached = pipVideoCache.get(pip.id);
   if (cached) return cached;
@@ -687,6 +705,12 @@ async function drawPipClips(
 ): Promise<void> {
   for (const pip of pips) {
     if (t < pip.start || t > pip.end) continue;
+    // Still-image layers hold one frame for their whole span.
+    if (pip.media === 'image') {
+      const img = await getPipImage(pip);
+      if (img) drawPipSampled(ctx, img, img.naturalWidth || 1, img.naturalHeight || 1, pip, t, frameW, frameH);
+      continue;
+    }
     const video = await getPipVideo(pip);
     if (!video) continue;
     const srcT = Math.min(Math.max(0, t - pip.start), Math.max(0, (video.duration || 1) - 0.05));

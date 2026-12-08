@@ -362,6 +362,8 @@ export interface PipClip {
   opacity?: number; // 0..1, defaults 1
   keyframes?: PropertyKeyframe[]; // animated x/y/scale/rotation/opacity
   blendMode?: import('./lib/fx/blend').BlendMode; // layer blend (Capify: 16 modes)
+  /** 'video' (default) or a still image layer — PNG/JPG/WebP logo, overlay art. */
+  media?: 'video' | 'image';
 }
 
 export type TrackKind = 'video' | 'audio';
