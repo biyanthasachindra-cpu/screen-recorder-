@@ -67,3 +67,22 @@ reaches the exported file.
   the audit was corrected after reading VN's own documentation.
 - Both were carried in earlier feature lists as "already exist locally". That
   was wrong — this audit corrects it.
+
+## Whole-app honesty sweep (second pass)
+
+Every interface field (318), every component, and every exported symbol was
+checked for one thing: does the thing that claims to do work actually do it in
+both preview and the exported file?
+
+| Finding | What it was | Now |
+| --- | --- | --- |
+| Recorded cursor never drawn | `cursorTrack` was sampled at ~25 Hz with click flags, used only to place click-zooms. Nothing drew the pointer, so a screen recording lost the pointer and every click | `fx/cursor.ts`, shared by preview and export; click ring too |
+| Cursor placed by window, not surface | Samples were normalised by the viewport, but capture can be a monitor or the whole window | Mapped onto the real captured surface; falls back rather than guessing |
+| Prepared audio could go stale | Changing a voice effect after "Prepare" left the old buffer in the export, with no warning | Buffers carry a settings fingerprint; stale ones are refused and the panel says so |
+| Caches survived a new video | Prepared audio and stabilisation tracks are keyed by clip id / "program" and were never cleared on load | The load action drops both |
+| Dead settings | `translateModel`, `autoCaptureFrames`, `highlightWords`, `audioBitrate`, `Stabilization.analyzeFrom/To` were stored but never read | Removed |
+| Dead code | 17 unreferenced exports, including a duplicate mask renderer nothing called | Deleted |
+
+Two product surfaces that look like features but are honestly absent, checked
+again this pass: image translation and frame interpolation. Neither is claimed
+by the UI.
