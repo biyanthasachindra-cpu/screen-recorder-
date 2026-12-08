@@ -86,9 +86,9 @@ races the render's stale `project`.
 
 | Capify / VN feature | Status | Reason |
 | --- | --- | --- |
-| Colour grade: 16 look tiles showing *your own* video on hover | Partial | We have 11 CSS presets and RGB curves, but no per-tile live thumbnails |
+| Colour grade: 16 look tiles showing *your own* video on hover | Partial | We have 11 CSS presets, RGB curves and imported LUTs, but no per-tile live thumbnails |
 | `.cube` LUT import | **Built** | `lib/fx/lut.ts` + `lutCache.ts`; see below |
-| 22 in/out layer animations | Not built | Our transitions exist but per-layer entrance/exit presets do not |
+| 22 in/out layer animations | **Built** | `lib/fx/layerAnim.ts` — all 22 presets with adjustable duration; exits retrace entrances |
 | Image layers (PNG/JPG/WebP logo) | **Built** | `PipClip.media = 'image'`, own image cache in preview + export; inherits blend/keyframes |
 | Gradient layers | **Built** | `TimedOverlay.kind = 'gradient'`, linear at any angle or radial, per-stop alpha, full-frame switch |
 | Subtitle export as WebVTT | **Already existed** | `buildVttFromSegments` + `exportVtt` ship WEBVTT with dot-millisecond stamps; my earlier row was wrong. Covered by smoke. |
