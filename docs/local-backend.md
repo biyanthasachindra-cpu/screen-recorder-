@@ -93,3 +93,28 @@ are swept after six hours, and uploads are capped at 512 MB.
 Everything stays on this machine. There are no outbound calls, no telemetry and
 no API keys. Uploaded files are written under `web/.media-data/jobs/<id>/` and
 deleted on expiry; that directory is gitignored.
+
+## Offline install (PWA)
+
+The editor installs as an app and runs with no network. A service worker
+(`web/public/sw.js`) precaches the build; the list is generated at build time by
+`scripts/build-sw-manifest.mjs` from the actual `dist/` contents rather than
+maintained by hand, because a drifted list means the app half-works offline.
+
+Verified by loading online once, then cutting the network: 187 files cached, the
+app boots, all 84 bundled fonts render, navigation works, zero failed requests.
+
+Two behaviours that are deliberate:
+
+- **Navigations are network-first.** Returning users get the newest build when
+  online and the last good build offline; cache-first documents pin people to a
+  stale app permanently.
+- **`/media/api` is never cached.** It produces files on demand and its
+  capability report must stay truthful.
+
+Model assets over 3 MB (MediaPipe wasm/tflite) are cached on first use instead of
+at install, so the first visit does not pay ~11 MB for a feature the user may
+never open. They are still available offline after they have been used once.
+
+The worker is not registered in development, where caching a Vite dev server
+serves stale modules.

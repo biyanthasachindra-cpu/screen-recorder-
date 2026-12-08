@@ -97,7 +97,7 @@ races the render's stale `project`.
 | IDM-safe sound loading, export retry on network loss | Out of scope | Workarounds for their server-hosted media model |
 | Local media backend: upscaling + offline TTS | **Built** | `web/server/` — bundled ffmpeg and espeak-ng; see [local-backend.md](local-backend.md) |
 | Neural super-resolution / colourisation / avatars | Blocked | Weights live on hosts this machine cannot reach; reported unavailable rather than faked |
-| PWA offline install | Out of scope | Not a server feature; excluded |
+| PWA offline install | **Built** | `public/sw.js` + manifest; 187 files / 7.0 MB precached, verified with the network cut |
 
 ## Verification for this pass
 
