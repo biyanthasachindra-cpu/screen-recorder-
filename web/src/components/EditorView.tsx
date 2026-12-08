@@ -63,6 +63,7 @@ import {
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
 import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes, setOverlayGlow, addAdjustment, addMotionFx, updateMotionFx, removeMotionFx, clearMotionFx, addMosaicRegion, updateMosaicRegion, removeMosaicRegion, clearMosaic, setCutout, updateCutout, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot, updateSplit, setClipLut, updateClipLut } from '../lib/timeline/project';
+import { moveClipByMode, trackGaps, mainTrackOf } from '../lib/timeline/mainTrack';
 import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
 import { CHROMA_PRESETS, CHROMA_DEFAULTS } from '../lib/fx/chromaKey';
 import { HSL_CHANNELS, identityCurve, hasColorGrade, applyColorGrade, isHslNeutral } from '../lib/fx/colorGrade';
@@ -72,6 +73,7 @@ import type { ClipHsl } from '../types';
 import CurveEditor from './CurveEditor';
 import LookTiles from './LookTiles';
 import BackendPanel from './BackendPanel';
+import MainTrackPanel from './MainTrackPanel';
 import { SHAPES, shapeThumbnail, SHAPE_DEFAULT_COLOR } from '../lib/overlays/shapes';
 import { readGiphyKey, writeGiphyKey, searchGiphyStickers, GiphyError, type GiphySticker } from '../lib/overlays/giphy';
 import { drawOverlays, drawPipSampled } from '../lib/overlays/render';
@@ -1141,6 +1143,100 @@ export default function EditorView() {
   // V1 hide/mute live on the tracks table (the clip list is V1's payload).
   const v1Track = project.tracks?.find((tr) => tr.id === 'V1') ?? null;
   const v1Hidden = Boolean(v1Track?.hidden);
+  const mainTrackGaps = trackGaps(project);
+
+  // The main track can sit at the top or the bottom of the stack (VN's
+  // "Main Track Position"). Rendering it through one function keeps both
+  // placements identical instead of duplicating 80 lines of JSX.
+  const renderMainTrack = () => (
+    <>
+            {/* Video track */}
+            <div className="track-row" style={{ opacity: v1Hidden ? 0.45 : 1 }}>
+              <div className="track-label" style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                <button
+                  className="icon-toggle"
+                  style={{ width: 16, height: 16 }}
+                  aria-label={v1Hidden ? 'Show the Video track' : 'Hide the Video track'}
+                  title={v1Hidden ? 'Show the Video track (excluded from export)' : 'Hide the Video track (excluded from export)'}
+                  onClick={() => mutateProject((pr) => setTrackFlag(pr, 'V1', 'hidden', !v1Hidden))}
+                >
+                  {v1Hidden ? <EyeOff size={9} /> : <Eye size={9} />}
+                </button>
+                <button
+                  className="icon-toggle"
+                  style={{ width: 16, height: 16 }}
+                  aria-label={v1Muted ? 'Unmute the Video track' : 'Mute the Video track'}
+                  title={v1Muted ? 'Unmute the Video track' : 'Mute the Video track'}
+                  onClick={() => mutateProject((pr) => setTrackFlag(pr, 'V1', 'muted', !v1Muted))}
+                >
+                  {v1Muted ? <VolumeX size={9} /> : <Volume2 size={9} />}
+                </button>
+                Video
+              </div>
+              <div className="track-lane">
+                {/* Gaps are real in Pro mode; draw them so an empty stretch of
+                    timeline reads as an editable gap rather than a rendering
+                    bug. They are hit-testable but not draggable. */}
+                {mainTrackGaps.map((gap) => (
+                  <div
+                    key={`gap-${gap.start.toFixed(3)}`}
+                    className="clip-gap"
+                    data-testid="track-gap"
+                    style={{
+                      position: 'absolute',
+                      left: gap.start * pxPerSec,
+                      width: Math.max(2, (gap.end - gap.start) * pxPerSec),
+                      top: 0,
+                      bottom: 0,
+                      background:
+                        'repeating-linear-gradient(45deg, rgba(255,255,255,0.045) 0 6px, transparent 6px 12px)',
+                      borderLeft: '1px dashed rgba(255,255,255,0.18)',
+                      borderRight: '1px dashed rgba(255,255,255,0.18)',
+                      pointerEvents: 'none',
+                    }}
+                    title={`Gap ${gap.start.toFixed(2)}–${gap.end.toFixed(2)}s`}
+                  />
+                ))}
+                {project.clips.map((clip) => {
+                  const left = clip.timelineStart * pxPerSec;
+                  const width = Math.max(24, clipDuration(clip) * pxPerSec);
+                  const selected = clip.id === selectedClipId;
+                  return (
+                    <div
+                      key={clip.id}
+                      className={`clip-block ${selected ? 'selected' : ''}`}
+                      style={{ left, width }}
+                      onPointerDown={(e) => onClipPointerDown(e, clip.id, 'move')}
+                      onPointerMove={onClipPointerMove}
+                      onPointerUp={onClipPointerUp}
+                      onClick={() => selectClip(clip.id)}
+                      role="button"
+                      aria-label={`Clip ${clip.name}`}
+                    >
+                      <div className="clip-trim left" onPointerDown={(e) => onClipPointerDown(e, clip.id, 'trim-left')} onPointerMove={onClipPointerMove} onPointerUp={onClipPointerUp} />
+                      <div className="clip-name">{clip.name}</div>
+                      <div className="clip-badges">
+                        {clip.reverse && <Rewind size={10} aria-label="Reversed" />}
+                        {clip.freezeAt != null && <Snowflake size={10} aria-label="Freeze frame" />}
+                        {(clip.rotation ?? 0) !== 0 && <RotateCw size={10} aria-label={`Rotated ${clip.rotation}°`} />}
+                        {clip.flipH && <FlipHorizontal2 size={10} aria-label="Mirrored horizontally" />}
+                        {clip.flipV && <FlipVertical2 size={10} aria-label="Mirrored vertically" />}
+                        {clip.crop && <Crop size={10} aria-label="Cropped" />}
+                        {clip.chromaKey && <Pipette size={10} aria-label="Chroma key" />}
+                        {hasSpeedRamp(clip) && <Zap size={10} aria-label="Speed ramp" />}
+                      </div>
+                      {(clip.speed ?? 1) !== 1 && <div className="clip-speed">{(clip.speed ?? 1).toFixed(2)}×</div>}
+                      <div className="clip-dur">{clipDuration(clip).toFixed(2)}s</div>
+                      <div className="clip-trim right" onPointerDown={(e) => onClipPointerDown(e, clip.id, 'trim-right')} onPointerMove={onClipPointerMove} onPointerUp={onClipPointerUp} />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+    </>
+  );
+  const mainTrackPosition = mainTrackOf(project).position;
+
   const v1Muted = Boolean(v1Track?.muted);
   // Fade to black — mirrors the export so the last frames match exactly.
   const fadeBlackSeconds = Math.max(0, Math.min(5, project.fadeToBlack ?? 0));
@@ -1828,7 +1924,7 @@ export default function EditorView() {
     const deltaSec = (e.clientX - drag.startX) / pxPerSec;
     if (!drag.moved) return;
     if (drag.mode === 'move') {
-      mutateProject((p) => moveClip(p, drag.clipId, drag.origin + deltaSec));
+      mutateProject((p) => moveClipByMode(p, drag.clipId, drag.origin + deltaSec));
     } else if (drag.mode === 'trim-left') {
       trimClip(drag.clipId, 'start', deltaSec);
     } else {
@@ -2437,6 +2533,10 @@ export default function EditorView() {
             sourceUrl={activeClip?.sourceUrl ?? null}
             onAudioReady={(blob) => void addVoiceoverFromBlob(blob)}
           />
+        </div>
+
+        <div>
+          <MainTrackPanel />
         </div>
 
         {/* Filters — CapCut-style looks with intensity */}
@@ -3907,7 +4007,19 @@ export default function EditorView() {
         <div className="timeline-scroll">
           <div className="timeline-inner" ref={timelineRef} style={{ width: trackLabelWidth + laneWidth + 8 }}>
             {/* Ruler */}
-            <div className="ruler" style={{ marginLeft: trackLabelWidth }}>
+            <div
+              className="ruler"
+              style={{ marginLeft: trackLabelWidth, cursor: 'pointer' }}
+              data-testid="timeline-ruler"
+              title="Click to move the playhead"
+              onPointerDown={(e) => {
+                // Clicking the ruler seeks. Without this the only way to move the
+                // playhead was to drag it, which made "split at playhead" awkward.
+                const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+                const local = e.clientX - rect.left;
+                seek(Math.max(0, Math.min(project.duration, local / pxPerSec)));
+              }}
+            >
               {Array.from({ length: Math.floor(duration / 5) + 1 }, (_, i) => i * 5).map((tick) => (
                 <div key={tick} className="ruler-tick" style={{ left: tick * pxPerSec }}>{fmtTime(tick)}</div>
               ))}
@@ -3929,66 +4041,7 @@ export default function EditorView() {
             {/* Playhead */}
             <div className="playhead" style={{ left: trackLabelWidth + t * pxPerSec }} />
 
-            {/* Video track */}
-            <div className="track-row" style={{ opacity: v1Hidden ? 0.45 : 1 }}>
-              <div className="track-label" style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
-                <button
-                  className="icon-toggle"
-                  style={{ width: 16, height: 16 }}
-                  aria-label={v1Hidden ? 'Show the Video track' : 'Hide the Video track'}
-                  title={v1Hidden ? 'Show the Video track (excluded from export)' : 'Hide the Video track (excluded from export)'}
-                  onClick={() => mutateProject((pr) => setTrackFlag(pr, 'V1', 'hidden', !v1Hidden))}
-                >
-                  {v1Hidden ? <EyeOff size={9} /> : <Eye size={9} />}
-                </button>
-                <button
-                  className="icon-toggle"
-                  style={{ width: 16, height: 16 }}
-                  aria-label={v1Muted ? 'Unmute the Video track' : 'Mute the Video track'}
-                  title={v1Muted ? 'Unmute the Video track' : 'Mute the Video track'}
-                  onClick={() => mutateProject((pr) => setTrackFlag(pr, 'V1', 'muted', !v1Muted))}
-                >
-                  {v1Muted ? <VolumeX size={9} /> : <Volume2 size={9} />}
-                </button>
-                Video
-              </div>
-              <div className="track-lane">
-                {project.clips.map((clip) => {
-                  const left = clip.timelineStart * pxPerSec;
-                  const width = Math.max(24, clipDuration(clip) * pxPerSec);
-                  const selected = clip.id === selectedClipId;
-                  return (
-                    <div
-                      key={clip.id}
-                      className={`clip-block ${selected ? 'selected' : ''}`}
-                      style={{ left, width }}
-                      onPointerDown={(e) => onClipPointerDown(e, clip.id, 'move')}
-                      onPointerMove={onClipPointerMove}
-                      onPointerUp={onClipPointerUp}
-                      onClick={() => selectClip(clip.id)}
-                      role="button"
-                      aria-label={`Clip ${clip.name}`}
-                    >
-                      <div className="clip-trim left" onPointerDown={(e) => onClipPointerDown(e, clip.id, 'trim-left')} onPointerMove={onClipPointerMove} onPointerUp={onClipPointerUp} />
-                      <div className="clip-name">{clip.name}</div>
-                      <div className="clip-badges">
-                        {clip.reverse && <Rewind size={10} aria-label="Reversed" />}
-                        {clip.freezeAt != null && <Snowflake size={10} aria-label="Freeze frame" />}
-                        {(clip.rotation ?? 0) !== 0 && <RotateCw size={10} aria-label={`Rotated ${clip.rotation}°`} />}
-                        {clip.flipH && <FlipHorizontal2 size={10} aria-label="Mirrored horizontally" />}
-                        {clip.flipV && <FlipVertical2 size={10} aria-label="Mirrored vertically" />}
-                        {clip.crop && <Crop size={10} aria-label="Cropped" />}
-                        {clip.chromaKey && <Pipette size={10} aria-label="Chroma key" />}
-                        {hasSpeedRamp(clip) && <Zap size={10} aria-label="Speed ramp" />}
-                      </div>
-                      {(clip.speed ?? 1) !== 1 && <div className="clip-speed">{(clip.speed ?? 1).toFixed(2)}×</div>}
-                      <div className="clip-dur">{clipDuration(clip).toFixed(2)}s</div>
-                      <div className="clip-trim right" onPointerDown={(e) => onClipPointerDown(e, clip.id, 'trim-right')} onPointerMove={onClipPointerMove} onPointerUp={onClipPointerUp} />
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            {mainTrackPosition === 'top' && renderMainTrack()}
 
             {/* Frames lane */}
             <div className="track-row" style={{ height: 40 }}>
@@ -4112,6 +4165,8 @@ export default function EditorView() {
                 </div>
               </div>
             )}
+
+            {mainTrackPosition === 'bottom' && renderMainTrack()}
 
             {/* Multi-track lanes — V2..V5 video, A1..A5 audio */}
             <input

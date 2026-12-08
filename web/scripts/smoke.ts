@@ -21,6 +21,9 @@ import { formatBytes, probeBackendAgainst } from '../src/lib/media/backend';
 import { blobUrlToFile } from '../src/lib/media/toFile';
 import { cacheExport, listCachedExports, deleteCachedExport, pruneExports } from '../src/lib/export/cache';
 import { getPwaStatus, subscribePwa, promptInstall, canPromptInstall } from '../src/lib/pwa/register';
+import { mainTrackOf, editsRipple, deleteClipByMode, trimClipByMode, moveClipByMode, trackGaps, isInGap, overlaps, closeGaps } from '../src/lib/timeline/mainTrack';
+import { emptyProject } from '../src/lib/timeline/project';
+import type { Project, VideoClip } from '../src/types';
 import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
 import { sampleKeyframes, upsertKeyframe, removeKeyframe, hasPropertyKeyframes } from '../src/lib/timeline/keyframes';
 import { addPipClip, updatePipClip, removePipClip, addOverlayKeyframe, removeOverlayKeyframe } from '../src/lib/timeline/project';
@@ -1067,6 +1070,76 @@ pending.push((async () => {
   ok('subscriber is called immediately', seen.length === 1);
   unsub();
 })());
+
+// 17) Main Track Mode — Quick vs Pro must change real timeline outcomes
+{
+  const mk = (id: string, start: number, len: number): VideoClip => ({
+    id, name: id, sourceUrl: 'blob:x', sourceStart: 0, sourceEnd: len,
+    timelineStart: start, rotation: 0, flipH: false, flipV: false,
+  } as VideoClip);
+  const base = (mode: 'quick' | 'pro', autoRipple = true): Project => ({
+    ...emptyProject(),
+    clips: [mk('a', 0, 3), mk('b', 3, 3), mk('c', 6, 3)],
+    duration: 9,
+    sourceDuration: 30,
+    mainTrack: { mode, autoRipple, position: 'bottom' },
+  });
+
+  ok('defaults to Quick mode', mainTrackOf(emptyProject()).mode === 'quick');
+  ok('Quick always ripples', editsRipple(base('quick')) === true);
+  ok('Pro with auto-ripple ripples', editsRipple(base('pro', true)) === true);
+  ok('Pro without auto-ripple does not ripple', editsRipple(base('pro', false)) === false);
+
+  // Delete the middle clip.
+  const quickDel = deleteClipByMode(base('quick'), 'b');
+  ok('Quick delete closes the gap', quickDel.clips.length === 2 && Math.abs(quickDel.clips[1].timelineStart - 3) < 1e-6,
+    `c starts at ${quickDel.clips[1]?.timelineStart}`);
+  ok('Quick delete shortens the project', Math.abs(quickDel.duration - 6) < 1e-6, String(quickDel.duration));
+
+  const proDel = deleteClipByMode(base('pro', false), 'b');
+  ok('Pro delete keeps c at its timestamp', Math.abs(proDel.clips[1].timelineStart - 6) < 1e-6,
+    `c starts at ${proDel.clips[1]?.timelineStart}`);
+  ok('Pro delete preserves project length', Math.abs(proDel.duration - 9) < 1e-6, String(proDel.duration));
+
+  // The gap is real and reportable.
+  const gaps = trackGaps(proDel);
+  ok('Pro delete leaves exactly one gap', gaps.length === 1, JSON.stringify(gaps));
+  ok('gap spans the deleted clip', Math.abs(gaps[0].start - 3) < 1e-6 && Math.abs(gaps[0].end - 6) < 1e-6);
+  ok('isInGap finds it', isInGap(proDel, 4.5) === true && isInGap(proDel, 1) === false);
+  ok('Quick leaves no gap after delete', trackGaps(quickDel).length === 0);
+
+  // Pro WITH auto-ripple behaves like Quick.
+  const proRipple = deleteClipByMode(base('pro', true), 'b');
+  ok('Pro + auto-ripple closes the gap', Math.abs(proRipple.clips[1].timelineStart - 3) < 1e-6);
+
+  // Trim: shortening a clip opens a gap in Pro, closes it in Quick.
+  const clampFn = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  const quickTrim = trimClipByMode(base('quick'), 'b', 'end', -1, clampFn);
+  ok('Quick trim repacks neighbours', Math.abs(quickTrim.clips[2].timelineStart - 5) < 1e-6,
+    `c at ${quickTrim.clips[2]?.timelineStart}`);
+  const proTrim = trimClipByMode(base('pro', false), 'b', 'end', -1, clampFn);
+  ok('Pro trim leaves c where it was', Math.abs(proTrim.clips[2].timelineStart - 6) < 1e-6,
+    `c at ${proTrim.clips[2]?.timelineStart}`);
+  ok('Pro trim creates a gap', trackGaps(proTrim).length === 1);
+
+  // Move: Pro places exactly, Quick repacks.
+  const proMove = moveClipByMode(base('pro', false), 'a', 7);
+  ok('Pro move places the clip exactly', Math.abs(proMove.clips.find((c) => c.id === 'a')!.timelineStart - 7) < 1e-6);
+  const quickMove = moveClipByMode(base('quick'), 'a', 7);
+  ok('Quick move keeps the sequence connected', trackGaps(quickMove).length === 0);
+
+  // Overlap detection
+  const overlapped = { ...base('pro', false), clips: [mk('a', 0, 5), mk('b', 3, 3)] } as Project;
+  ok('overlaps are detected', overlaps(overlapped).length === 1);
+
+  // Position never changes rendered output, only layout.
+  ok('position defaults to bottom', mainTrackOf(base('quick')).position === 'bottom');
+  ok('closeGaps is idempotent', (() => {
+    const once = closeGaps([mk('a', 5, 2), mk('b', 20, 2)]);
+    const twice = closeGaps(once);
+    return once.every((c, i) => Math.abs(c.timelineStart - twice[i].timelineStart) < 1e-9);
+  })());
+}
 
 (async () => {
   for (const job of pending) await job;

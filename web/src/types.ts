@@ -418,6 +418,19 @@ export interface TimelineTrack {
   items: TrackItem[];
 }
 
+/**
+ * Main Track Mode (VN). Controls how edits treat time on the primary track.
+ *  - quick: clips stay connected; edits close gaps (the historical behaviour)
+ *  - pro:   absolute timestamps; edits leave gaps unless autoRipple is on
+ */
+export interface MainTrackSettings {
+  mode: 'quick' | 'pro';
+  /** Pro only: pull later clips closed after an edit. Defaults to on. */
+  autoRipple: boolean;
+  /** Where the main track renders in the track stack. */
+  position: 'top' | 'bottom';
+}
+
 /** Split-screen / collage layout for the program video. */
 export type SplitLayout =
   | 'none'
@@ -491,6 +504,7 @@ export interface Project {
   textTemplate?: TextTemplate | null; // designed title/caption template cards
   audioEffects?: AudioEffects; // voice effects + denoise (preview + export)
   tracks?: TimelineTrack[]; // multi-track lanes (V2..V5 / A1..A5); V1 = clips[]
+  mainTrack?: MainTrackSettings; // VN-style Quick/Pro timeline behaviour
   split?: SplitScreen | null; // split-screen / collage layout
   adjustments?: AdjustmentLayer[]; // adjustment layers (above tracks, below overlays)
   captionSettings?: CaptionSettings; // global caption placement + layering

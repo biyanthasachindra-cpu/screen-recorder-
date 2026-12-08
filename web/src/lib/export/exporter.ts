@@ -428,13 +428,64 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
     signal,
   } = args;
 
+  /**
+   * Render a gap span.
+   *
+   * The recorder captures the canvas in real time, so a gap cannot simply be
+   * skipped — that would produce a shorter file and shift every later clip
+   * earlier. Instead we paint the backdrop (plus overlays, lanes and captions,
+   * which legitimately continue across a gap) frame by frame for the gap's
+   * duration, leaving the program picture empty.
+   */
+  const paintGap = async (spanSec: number) => {
+    if (spanSec <= 0.001) return;
+    const gapStart = renderedThrough;
+    const wallStart = performance.now();
+    // The program picture is absent through a gap; drawFrame resolves no active
+    // clip at these times, so it paints the backdrop and everything above it.
+    sourceVideo.pause();
+    await new Promise<void>((resolve) => {
+      let raf = 0;
+      const tick = () => {
+        if (signal?.cancelled) {
+          cancelAnimationFrame(raf);
+          resolve();
+          return;
+        }
+        const elapsed = (performance.now() - wallStart) / 1000;
+        if (elapsed >= spanSec) {
+          resolve();
+          return;
+        }
+        const tlT = gapStart + elapsed;
+        void drawFrame(ctx, sourceVideo, project, settings, tlT, 0, width, height, maskCanvas, maskCtx, personCanvas, personCtx, needPersonPass, captionTiming);
+        onProgress?.({
+          phase: 'rendering',
+          progress: Math.min(0.99, tlT / Math.max(0.001, totalTimeline)),
+          elapsedSec: (performance.now() - startedAt) / 1000,
+        });
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+    });
+  };
+
   const clips = [...project.clips].sort((a, b) => a.timelineStart - b.timelineStart);
   let timelineT = 0;
+  // Main-track gaps are real timeline spans in Pro mode. The export must spend
+  // wall time on them (painting the backdrop) or a project with a gap would
+  // silently come out shorter and its later clips would drift earlier.
+  let renderedThrough = 0;
 
   const playedSfx = new Set<string>();
 
   for (const clip of clips) {
     if (signal?.cancelled) return;
+
+    if (clip.timelineStart > renderedThrough + 0.001) {
+      await paintGap(clip.timelineStart - renderedThrough);
+      renderedThrough = clip.timelineStart;
+    }
 
     // Freeze frames render a still; reverse clips cannot be played by the
     // media element, so step backwards deterministically by wall clock.
@@ -571,6 +622,10 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
       };
       raf = requestAnimationFrame(tick);
     });
+    // Live (non-stepped) clips reach the next iteration without an explicit
+    // `continue`, so advance the gap cursor here too. Missing this made a gap
+    // following a normal clip render a second time from a stale cursor.
+    renderedThrough = clip.timelineStart + clipDuration(clip);
   }
 }
 
@@ -596,7 +651,7 @@ function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: n
 
 function drawBackdrop(
   ctx: CanvasRenderingContext2D,
-  video: CanvasImageSource,
+  video: CanvasImageSource | null,
   vw: number,
   vh: number,
   width: number,
@@ -604,6 +659,15 @@ function drawBackdrop(
   kind: 'blur' | 'sunset' | 'ocean' | 'studio' | 'light' | 'black' | 'custom',
   customColor?: string,
 ): void {
+  // With no program frame (a main-track gap) a "blur" backdrop has nothing to
+  // blur. Blurring the previously decoded frame would leave the last picture
+  // smeared across the gap, which is not what an empty span means. Fall back to
+  // a solid dark fill instead.
+  if (!video) {
+    ctx.fillStyle = kind === 'custom' && customColor ? customColor : '#0b0b10';
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
   if (kind === 'black') {
     ctx.fillStyle = '#050507';
     ctx.fillRect(0, 0, width, height);
@@ -897,12 +961,24 @@ async function drawFrame(
   const cy = 0;
   const srcAspect = frameCrop.sw / frameCrop.sh;
 
+  // The clip covering this instant, if any. Null inside a main-track gap.
+  const activeClip = clipAtTime(project.clips, t).clip;
+
   // ── Backdrop ──────────────────────────────────────────────────────────────
   if (settings.greenScreen) {
     ctx.fillStyle = '#00ff00';
     ctx.fillRect(0, 0, width, height);
   } else {
-    drawBackdrop(ctx, frameSource, vw, vh, width, height, settings.background ?? 'blur', settings.backgroundColor);
+    drawBackdrop(
+      ctx,
+      activeClip ? frameSource : null,
+      vw,
+      vh,
+      width,
+      height,
+      settings.background ?? 'blur',
+      settings.backgroundColor,
+    );
   }
 
   // Composition: shrink the screen-recording frame into the scene with padding,
@@ -920,7 +996,6 @@ async function drawFrame(
   const cornerR = composing ? Math.round(Math.min(frameW, frameH) * radiusFrac) : 0;
 
   // ── Transition-in effect for the active clip ───────────────────────────────
-  const activeClip = clipAtTime(project.clips, t).clip;
   const transition = activeClip
     ? project.transitions.find((tr) => tr.atBoundary === activeClip.id)
     : undefined;
@@ -962,6 +1037,9 @@ async function drawFrame(
   const v1Hidden = Boolean(project.tracks?.find((tr) => tr.id === 'V1')?.hidden);
   const paintFrame = (target: CanvasRenderingContext2D) => {
     if (v1Hidden) return;
+    // A gap has no clip: there is no frame to draw, so the backdrop alone shows
+    // through. Without this guard the last decoded frame stayed on screen.
+    if (!activeClip) return;
     drawRegion(target, frameSource, frameCrop.sx, frameCrop.sy, frameCrop.sw, frameCrop.sh, frameX, frameY, frameW, frameH, cornerR);
   };
 

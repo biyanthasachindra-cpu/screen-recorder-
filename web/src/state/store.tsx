@@ -17,6 +17,7 @@ import type {
   StudioStep,
 } from '../types';
 import { emptyProject, splitClipAt, deleteClipRipple, trimClip, repackClips, projectDuration, clipDuration } from '../lib/timeline/project';
+import { deleteClipByMode, trimClipByMode, moveClipByMode } from '../lib/timeline/mainTrack';
 import { buildSurpriseEdit } from '../lib/timeline/surprise';
 import { generateAutoZooms, generateClickZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { uid } from '../lib/captions/srt';
@@ -267,9 +268,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [mutateProject, toast],
   );
 
-  const deleteClip = useCallback((id: string) => mutateProject((p) => deleteClipRipple(p, id)), [mutateProject]);
+  // Routed through the main-track mode so Quick closes gaps and Pro honours
+  // absolute timestamps. Both behaviours are real edits, not a UI toggle.
+  const deleteClip = useCallback((id: string) => mutateProject((p) => deleteClipByMode(p, id)), [mutateProject]);
   const trimClipAction = useCallback(
-    (id: string, edge: 'start' | 'end', deltaSec: number) => mutateProject((p) => trimClip(p, id, edge, deltaSec)),
+    (id: string, edge: 'start' | 'end', deltaSec: number) =>
+      mutateProject((p) =>
+        trimClipByMode(p, id, edge, deltaSec, (v, lo, hi) => Math.min(hi, Math.max(lo, v))),
+      ),
     [mutateProject],
   );
   const selectClip = useCallback((id: string | null) => dispatch({ type: 'selectClip', id }), []);
