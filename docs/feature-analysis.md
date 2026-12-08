@@ -86,7 +86,7 @@ races the render's stale `project`.
 
 | Capify / VN feature | Status | Reason |
 | --- | --- | --- |
-| Colour grade: 16 look tiles showing *your own* video on hover | Partial | We have 11 CSS presets, RGB curves and imported LUTs, but no per-tile live thumbnails |
+| Colour grade: look tiles showing *your own* video | **Built** | `components/LookTiles.tsx` — 11 presets, live thumbnails from the current frame, hover-preview on the real video |
 | `.cube` LUT import | **Built** | `lib/fx/lut.ts` + `lutCache.ts`; see below |
 | 22 in/out layer animations | **Built** | `lib/fx/layerAnim.ts` — all 22 presets with adjustable duration; exits retrace entrances |
 | Image layers (PNG/JPG/WebP logo) | **Built** | `PipClip.media = 'image'`, own image cache in preview + export; inherits blend/keyframes |
