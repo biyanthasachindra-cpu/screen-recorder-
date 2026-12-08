@@ -148,10 +148,6 @@ export function clipAtTime(clips: VideoClip[], t: number): { clip: VideoClip | n
   return { clip: null, index: -1 };
 }
 
-export function sourceTimeForTimeline(clip: VideoClip, t: number): number {
-  return clip.sourceStart + (t - clip.timelineStart);
-}
-
 // Playback-aware source lookup. Freeze clips render a single still; reverse
 // clips play the trimmed window backwards; a ramp curve warps the linear
 // progression non-linearly. All editing math still operates on the window.
@@ -467,10 +463,6 @@ export function parseTimecode(raw: string): number | null {
     return null;
   }
   return null;
-}
-
-export function transitionAt(transitions: ClipTransition[], boundaryClipId: string): ClipTransition | undefined {
-  return transitions.find((tr) => tr.atBoundary === boundaryClipId);
 }
 
 export interface TimelineBeat {

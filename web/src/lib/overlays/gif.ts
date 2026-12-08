@@ -119,15 +119,6 @@ export function loadGif(url: string): Promise<DecodedGif | null> {
   return promise;
 }
 
-/** Best-effort synchronous lookup — returns null until loadGif() resolves. */
-export async function ensureGif(url: string): Promise<DecodedGif | null> {
-  return loadGif(url);
-}
-
-export function dropGifCache(): void {
-  cache.clear();
-}
-
 /** Pre-fetch all gif overlays referenced by a project (used before export). */
 export async function prefetchOverlayGifs(overlays: { kind: string; url?: string }[]): Promise<void> {
   const urls = overlays.filter((o) => o.kind === 'gif' && o.url).map((o) => o.url!) as string[];

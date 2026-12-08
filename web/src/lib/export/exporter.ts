@@ -37,7 +37,8 @@ import { aspectRatio, coverRegion } from '../frame/aspect';
 import { applyTransition, transitionOverlay } from '../fx/transitions';
 import { applyMaskPath } from '../fx/mask';
 import { motionAt, stabilizationScale } from '../fx/stabilize';
-import { getMotionKnots, getAudioProcessing } from '../audio/runtime';
+import { getMotionKnots, getAudioProcessing, audioProcessingIsCurrent } from '../audio/runtime';
+import { audioEffectsActive, audioEffectsKey } from '../audio/effects';
 import { drawTextTemplate } from '../text/renderTemplate';
 
 let splitScratchCanvasRef: HTMLCanvasElement | null = null;
@@ -207,7 +208,10 @@ export async function exportVideo(
   // Program audio: when the user has prepared processed audio (denoise +
   // voice effect), the element is muted and the processed buffer is scheduled
   // instead — it is already rate-matched to the timeline.
-  const processed = project.audioEffects && (project.audioEffects.denoise > 0.001 || (project.audioEffects.voice ?? 'none') !== 'none')
+  // Only mix the prepared buffer when it still matches the current settings;
+  // otherwise the export would ship audio the panel no longer describes.
+  const processed = audioEffectsActive(project.audioEffects)
+    && audioProcessingIsCurrent('program', audioEffectsKey(project.audioEffects))
     ? getAudioProcessing('program')
     : null;
   let processedSource: AudioBufferSourceNode | null = null;

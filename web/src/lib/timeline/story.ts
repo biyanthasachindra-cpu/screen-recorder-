@@ -260,6 +260,3 @@ export function applyStory(project: Project, plan: StoryPlan): Project {
   return buildStoryProject(project, plan).project;
 }
 
-export function clipDurations(clips: VideoClip[]): number[] {
-  return clips.map((c) => clipDuration(c));
-}

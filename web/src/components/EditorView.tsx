@@ -96,10 +96,10 @@ import { ASPECTS, aspectRatio, coverRegion } from '../lib/frame/aspect';
 import { TRANSITION_GROUPS, transitionPreviewCss, transitionOverlay } from '../lib/fx/transitions';
 import { MASK_SHAPES } from '../lib/fx/mask';
 import { motionAt, stabilizationScale } from '../lib/fx/stabilize';
-import { getMotionKnots, setMotionKnots, clearMotionKnots, setAudioProcessing, clearAudioProcessing, getAudioProcessing } from '../lib/audio/runtime';
+import { getMotionKnots, setMotionKnots, clearMotionKnots, setAudioProcessing, clearAudioProcessing, getAudioProcessing, audioProcessingIsCurrent } from '../lib/audio/runtime';
 import { analyzeMotion } from '../lib/fx/motionTrack';
 import { analyzeReframe } from '../lib/fx/autoReframe';
-import { VOICE_EFFECTS, processClipAudio } from '../lib/audio/effects';
+import { VOICE_EFFECTS, processClipAudio, audioEffectsActive, audioEffectsKey } from '../lib/audio/effects';
 import { detectBeats } from '../lib/audio/beat';
 import { autoCutToBeats, DEFAULT_BEAT_CUT } from '../lib/timeline/beatCut';
 import { TEMPLATE_LIBRARY, createTemplate, defaultSlotText } from '../lib/text/templates';
@@ -913,7 +913,8 @@ export default function EditorView() {
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
-    const buf = project.audioEffects && (project.audioEffects.denoise > 0.001 || (project.audioEffects.voice ?? 'none') !== 'none')
+    const buf = audioEffectsActive(project.audioEffects)
+      && audioProcessingIsCurrent('program', audioEffectsKey(project.audioEffects))
       ? getAudioProcessing('program')
       : null;
     v.muted = Boolean(buf);
@@ -1445,7 +1446,7 @@ export default function EditorView() {
       const knots = await analyzeMotion(video, clip.sourceStart, clip.sourceEnd);
       if (!knots.length) { toast('warn', 'Not enough motion detail to stabilise this clip'); return; }
       setMotionKnots(clip.id, knots);
-      mutateProject((p) => setClipStabilization(p, clip.id, { strength: 1, analyzeFrom: clip.sourceStart, analyzeTo: clip.sourceEnd }));
+      mutateProject((p) => setClipStabilization(p, clip.id, { strength: 1 }));
       toast('success', `Stabilised ${knots.length} motion knots — preview and export now match`);
     } catch (e) {
       toast('error', e instanceof Error ? e.message : 'Stabilisation failed');
@@ -1503,7 +1504,7 @@ export default function EditorView() {
         const target = out.getChannelData(ch);
         for (let i = 0, p = ch; i < target.length; i++, p += channels) target[i] = pcm[p] ?? 0;
       }
-      setAudioProcessing('program', out);
+      setAudioProcessing('program', out, audioEffectsKey(project.audioEffects));
       toast('success', 'Processed audio prepared — preview playback and export use it');
     } catch (e) {
       toast('error', e instanceof Error ? e.message : 'Could not process the audio');
@@ -3140,11 +3141,19 @@ export default function EditorView() {
               </div>
             );
           })}
-          <button className="btn btn-sm btn-ghost btn-block" style={{ marginTop: 6 }} onClick={prepareAudioFx} disabled={fxBusy}>
-            {fxBusy ? 'Processing audio…' : getAudioProcessing('program') ? 'Re-process audio' : 'Prepare processed audio'}
+          <button className="btn btn-sm btn-ghost btn-block" style={{ marginTop: 6 }} onClick={prepareAudioFx} disabled={fxBusy}
+            data-testid="prepare-audio-fx"
+            data-state={!audioEffectsActive(project.audioEffects) ? 'idle'
+              : audioProcessingIsCurrent('program', audioEffectsKey(project.audioEffects)) ? 'ready' : 'stale'}>
+            {fxBusy ? 'Processing audio…'
+              : !audioEffectsActive(project.audioEffects) ? 'No effect selected'
+              : audioProcessingIsCurrent('program', audioEffectsKey(project.audioEffects)) ? 'Re-process audio'
+              : 'Prepare processed audio'}
           </button>
           <p className="faint" style={{ fontSize: 9, lineHeight: 1.4, marginTop: 4 }}>
-            Processing runs offline in your browser. “Prepare” builds the audio the preview and the export both use — no upload.
+            {audioEffectsActive(project.audioEffects) && !audioProcessingIsCurrent('program', audioEffectsKey(project.audioEffects)) && getAudioProcessing('program')
+              ? 'Settings changed — the prepared audio is out of date, so preview and export will play the original voice until you re-process.'
+              : 'Processing runs offline in your browser. “Prepare” builds the audio the preview and the export both use — no upload.'}
           </p>
         </div>
 

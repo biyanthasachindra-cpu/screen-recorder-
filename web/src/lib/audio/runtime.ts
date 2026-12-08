@@ -24,16 +24,29 @@ export function clearMotionKnots(clipId: string): void {
 
 /** Processed program audio (denoise + voice effect applied) for export. */
 const processedAudio = new Map<string, AudioBuffer>();
+/**
+ * Fingerprint of the settings a prepared buffer was built from. Processing is
+ * expensive, so the buffer is built on demand — which means it can go stale
+ * the moment a slider moves. Export must never mix a buffer that no longer
+ * matches what the panel says, so each buffer remembers what it was made from.
+ */
+const processedAudioKey = new Map<string, string>();
 
-export function setAudioProcessing(key: string, buffer: AudioBuffer): void {
+export function setAudioProcessing(key: string, buffer: AudioBuffer, source: string): void {
   processedAudio.set(key, buffer);
+  processedAudioKey.set(key, source);
 }
 
 export function getAudioProcessing(key: string): AudioBuffer | null {
   return processedAudio.get(key) ?? null;
 }
 
+/** True when a prepared buffer exists and still matches `source`. */
+export function audioProcessingIsCurrent(key: string, source: string): boolean {
+  return processedAudio.has(key) && processedAudioKey.get(key) === source;
+}
+
 export function clearAudioProcessing(key?: string): void {
-  if (key) processedAudio.delete(key);
-  else processedAudio.clear();
+  if (key) { processedAudio.delete(key); processedAudioKey.delete(key); }
+  else { processedAudio.clear(); processedAudioKey.clear(); }
 }

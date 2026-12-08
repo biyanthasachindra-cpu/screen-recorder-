@@ -93,10 +93,6 @@ export function segmentText(seg: CaptionSegment): string {
   return seg.words.map((w) => w.text).join(' ').replace(/\s+([,.!?])/g, '$1').trim();
 }
 
-export function flattenWords(segments: CaptionSegment[]): CaptionWord[] {
-  return segments.flatMap((s) => s.words);
-}
-
 export function buildVttFromSegments(segments: CaptionSegment[], speakerLabels = false): string {
   const cues = segments
     .map((seg) => ({

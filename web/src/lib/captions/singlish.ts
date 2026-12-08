@@ -163,13 +163,3 @@ export function singlishToSinhala(input: string): string {
     .join('');
 }
 
-export function looksLikeSinhala(text: string): boolean {
-  return /[඀-෿]/.test(text);
-}
-
-export function looksLikeSinglish(text: string): boolean {
-  // Heuristic: latin text with common romanized-sinhala tokens
-  const tokens = text.toLowerCase().match(/[a-z]+/g) ?? [];
-  const hits = tokens.filter((t) => t in WORD_DICTIONARY).length;
-  return tokens.length > 0 && hits / tokens.length > 0.25;
-}

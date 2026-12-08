@@ -51,10 +51,6 @@ const defaultSettings: AppSettings = {
   webcam: true,
   hfToken: '',
   whisperModel: 'SinhaSpeech/whisper-small-sinhala-run12-best',
-  translateModel: 'Xenova/nllb-200-distilled-600M',
-  autoCaptureFrames: true,
-  autoZoom: true,
-  highlightWords: true,
 };
 
 const defaultExport: ExportSettings = {
@@ -66,7 +62,6 @@ const defaultExport: ExportSettings = {
   blurBackground: true,
   burnCaptions: true,
   secondaryLayer: true,
-  audioBitrate: 192,
   includeSfx: true,
   music: 'none' as const,
   musicGain: 0.3,

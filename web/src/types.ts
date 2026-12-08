@@ -117,9 +117,12 @@ export interface ClipMask {
 }
 
 export interface Stabilization {
-  strength: number; // 0..1 smoothing of the estimated transform
-  analyzeFrom: number; // source seconds covered by the motion track
-  analyzeTo: number;
+  /**
+   * 0..1 smoothing of the estimated transform. The motion track itself lives in
+   * the runtime cache (keyed by clip id), which is why nothing here describes
+   * the analysed range.
+   */
+  strength: number;
 }
 
 export interface VideoClip {
@@ -534,7 +537,6 @@ export interface ExportSettings {
   blurBackground: boolean;
   burnCaptions: boolean;
   secondaryLayer: boolean;
-  audioBitrate: number;
   includeSfx: boolean;
   music: 'none' | import('./lib/audio/music').MusicTrackId;
   musicGain: number;
@@ -556,8 +558,4 @@ export interface AppSettings {
   webcam: boolean;
   hfToken: string;
   whisperModel: string;
-  translateModel: string;
-  autoCaptureFrames: boolean;
-  autoZoom: boolean;
-  highlightWords: boolean;
 }

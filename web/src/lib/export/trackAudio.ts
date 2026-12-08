@@ -17,10 +17,6 @@ import { audioTracks } from '../timeline/tracks';
 
 const bufferCache = new Map<string, AudioBuffer>();
 
-export function dropTrackAudio(url: string): void {
-  bufferCache.delete(url);
-}
-
 /** Decode (and memoise) the PCM for one audio-track item. */
 export async function getTrackAudioBuffer(
   ctx: BaseAudioContext,

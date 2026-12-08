@@ -63,17 +63,6 @@ export function closeGaps(clips: VideoClip[]): VideoClip[] {
 }
 
 /**
- * Nudge every clip that starts at or after `at` by `delta` seconds.
- * Used in Pro mode so material after an edit keeps its relationships.
- */
-export function shiftClipsFrom(clips: VideoClip[], at: number, delta: number): VideoClip[] {
-  return clips.map((clip) => {
-    if (clip.timelineStart < at - 1e-6) return clip;
-    return { ...clip, timelineStart: Math.max(0, clip.timelineStart + delta) };
-  });
-}
-
-/**
  * Delete a clip, honouring the current mode.
  *
  * - rippling: close the gap, later clips slide left

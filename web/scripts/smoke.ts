@@ -20,6 +20,7 @@ import { LAYER_ANIMATIONS, sampleLayerAnim, layerAnimCss, NEUTRAL_ANIM } from '.
 import { formatBytes, probeBackendAgainst } from '../src/lib/media/backend';
 import { blobUrlToFile } from '../src/lib/media/toFile';
 import { cacheExport, listCachedExports, deleteCachedExport, pruneExports } from '../src/lib/export/cache';
+import { setAudioProcessing, audioProcessingIsCurrent, clearAudioProcessing } from '../src/lib/audio/runtime';
 import { getPwaStatus, subscribePwa, promptInstall, canPromptInstall } from '../src/lib/pwa/register';
 import { mainTrackOf, editsRipple, deleteClipByMode, trimClipByMode, moveClipByMode, trackGaps, isInGap, overlaps, closeGaps } from '../src/lib/timeline/mainTrack';
 import { emptyProject } from '../src/lib/timeline/project';
@@ -32,7 +33,7 @@ import { sampleKeyframes, upsertKeyframe, removeKeyframe, hasPropertyKeyframes }
 import { addPipClip, updatePipClip, removePipClip, addOverlayKeyframe, removeOverlayKeyframe } from '../src/lib/timeline/project';
 import { coverRegion, smoothFocusTrack, focusAt } from '../src/lib/frame/aspect';
 import { smoothMotion, motionAt, stabilizationScale, encodeKnots } from '../src/lib/fx/stabilize';
-import { highPass, noiseGate, VOICE_EFFECTS, processClipAudio } from '../src/lib/audio/effects';
+import { highPass, noiseGate, VOICE_EFFECTS, processClipAudio, audioEffectsKey, audioEffectsActive } from '../src/lib/audio/effects';
 import { detectBeats, beatInterval } from '../src/lib/audio/beat';
 import { cutPointsFromBeats } from '../src/lib/timeline/beatCut';
 import { createTemplate, slotAt as templateSlotAt } from '../src/lib/text/templates';
@@ -651,6 +652,28 @@ ok('setClipMask clamps on a real clip', maskedClip.clips[0].mask!.feather === 0.
 const fxProject = setAudioEffects(emptyProject('fx'), { denoise: 3, denoiseLowCut: 999, denoiseGateDb: -999 });
 ok('setAudioEffects clamps sliders', fxProject.audioEffects!.denoise === 1 && fxProject.audioEffects!.denoiseLowCut === 300 && fxProject.audioEffects!.denoiseGateDb === -60);
 ok('VOICE_EFFECTS covers the UI list', VOICE_EFFECTS.length >= 10 && VOICE_EFFECTS[0].id === 'none');
+  // A prepared buffer must not survive a settings change: the export would mix
+  // audio the panel no longer describes.
+  {
+    const fake = {} as AudioBuffer;
+    const deepFx = { voice: 'deep' as const, denoise: 0.4, denoiseLowCut: 90, denoiseGateDb: -38 };
+    setAudioProcessing('program', fake, audioEffectsKey(deepFx));
+    ok('prepared audio matches the settings it was built from',
+      audioProcessingIsCurrent('program', audioEffectsKey(deepFx)));
+    ok('changing the voice effect invalidates it',
+      !audioProcessingIsCurrent('program', audioEffectsKey({ ...deepFx, voice: 'chipmunk' })));
+    ok('changing denoise invalidates it',
+      !audioProcessingIsCurrent('program', audioEffectsKey({ ...deepFx, denoise: 0.5 })));
+    ok('changing the low cut invalidates it',
+      !audioProcessingIsCurrent('program', audioEffectsKey({ ...deepFx, denoiseLowCut: 120 })));
+    ok('clearing effects invalidates it', !audioProcessingIsCurrent('program', audioEffectsKey(undefined)));
+    ok('no effects means nothing to prepare',
+      !audioEffectsActive({ voice: 'none', denoise: 0 }) && !audioEffectsActive(undefined));
+    ok('a voice effect counts as active', audioEffectsActive({ voice: 'robot', denoise: 0 }));
+    ok('denoise alone counts as active', audioEffectsActive({ voice: 'none', denoise: 0.2 }));
+    clearAudioProcessing('program');
+    ok('clearing the buffer makes it stale', !audioProcessingIsCurrent('program', audioEffectsKey(deepFx)));
+  }
 
 // 5m) Font registry + typography styles
 ok('font registry covers 11 licensed families', CAPTION_FONTS.length === 11, String(CAPTION_FONTS.length));

@@ -41,10 +41,6 @@ export function cursorSamples(project: Project): number {
   return project.cursorTrack?.length ?? 0;
 }
 
-export function hasSpeechZooms(zooms: ZoomKeyframe[]): boolean {
-  return speechZoomCount(zooms) > 0;
-}
-
 export function captionModelLabel(model: string): string {
   const name = model.split('/').pop() ?? model;
   return name.replace(/-best$/, '');

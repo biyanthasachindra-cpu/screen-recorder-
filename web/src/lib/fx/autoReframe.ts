@@ -65,11 +65,4 @@ export async function analyzeReframe(
   return { perClip, usedMask };
 }
 
-/** Focus (0..1) to use at timeline time t for a clip, honouring its stored focus. */
-export function focusForClip(clip: VideoClip | null | undefined, sourceT: number): number {
-  if (!clip) return 0.5;
-  // A stored track is optional; currently each clip carries a single value.
-  return clip.reframeFocus ?? 0.5;
-}
-
 export { focusAt };

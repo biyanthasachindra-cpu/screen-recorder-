@@ -223,3 +223,19 @@ export function processClipAudio(
   if (voice === 'none') return { pcm: cleaned, rateMultiplier: 1 };
   return applyVoiceEffect(cleaned, voice, { sampleRate, channels });
 }
+
+/**
+ * Fingerprint of the settings that a prepared buffer was built from. Used to
+ * detect that a prepared buffer no longer matches the panel, so the export
+ * never silently mixes stale audio.
+ */
+export function audioEffectsKey(effects: AudioEffects | undefined): string {
+  if (!effects) return 'none';
+  return [effects.voice ?? 'none', effects.denoise ?? 0, effects.denoiseLowCut ?? 0, effects.denoiseGateDb ?? 0].join('|');
+}
+
+/** True when the settings actually change the audio. */
+export function audioEffectsActive(effects: AudioEffects | undefined): boolean {
+  if (!effects) return false;
+  return (effects.denoise ?? 0) > 0.001 || (effects.voice ?? 'none') !== 'none';
+}

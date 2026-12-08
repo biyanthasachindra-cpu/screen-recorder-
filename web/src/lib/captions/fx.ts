@@ -97,8 +97,3 @@ export function ghostCopies(fx: CaptionFx | undefined): { dx: number; dy: number
   return out;
 }
 
-/** Total vertical extent a stacked line block occupies (font-size units). */
-export function stackHeight(fx: CaptionFx | undefined, lineCount: number): number {
-  const gap = fx?.lineGap ?? 1.12;
-  return Math.max(1, lineCount) * gap;
-}

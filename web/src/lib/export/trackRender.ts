@@ -64,11 +64,6 @@ export function getTrackVideo(item: TrackItem): HTMLVideoElement {
   return v;
 }
 
-export function dropTrackVideo(itemId: string): void {
-  videoCache.delete(itemId);
-  imageCache.delete(itemId);
-}
-
 /** Local source time for a track item at timeline time t. */
 export function trackSourceTime(item: TrackItem, t: number): number {
   return Math.max(0, item.sourceStart + (t - item.start) * (item.speed ?? 1));

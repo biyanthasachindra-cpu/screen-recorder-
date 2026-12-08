@@ -91,12 +91,6 @@ export const SPLIT_LAYOUTS: Record<SplitLayout, SplitSpec> = {
   },
 };
 
-/** Safe default slots for a layout: program everywhere, then tracks, then program. */
-export function defaultSlots(layout: SplitLayout): SplitSlot[] {
-  const spec = SPLIT_LAYOUTS[layout];
-  return spec.cells.map((_, i) => ({ source: i === 0 ? 'program' : 'program' }));
-}
-
 /** Fill any missing slots so the UI/renderer always has one per cell. */
 export function ensureSplit(split: SplitScreen | null | undefined, layout: SplitLayout): SplitScreen {
   const base: SplitScreen = split ?? { layout, slots: [], gap: 0, radius: 0, background: '#000000' };

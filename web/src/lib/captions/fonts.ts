@@ -128,9 +128,6 @@ export const FONT_CATEGORIES: FontCategory[] = ['Impact & Bold', 'Sans', 'Serif'
 
 export const FONT_MAP: Record<string, CaptionFont> = Object.fromEntries(CAPTION_FONTS.map((f) => [f.id, f]));
 
-/** Stack used when a style does not specify a font. */
-export const DEFAULT_FONT_STACK = '"Abhaya Libre","Noto Serif Sinhala",serif';
-
 /**
  * Build a canvas `ctx.font` value. Canvas needs the concrete family plus a
  * fallback chain; weight and style must come from the style definition.

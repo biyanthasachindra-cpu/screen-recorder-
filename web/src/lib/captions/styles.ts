@@ -212,4 +212,3 @@ if (CAPTION_STYLES.length < 67) {
   console.warn(`[caption-styles] expected at least 67 styles, registry holds ${CAPTION_STYLES.length}`);
 }
 
-export const STYLE_COUNT = ALL_CAPTION_STYLES.length;

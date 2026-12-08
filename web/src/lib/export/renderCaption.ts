@@ -48,11 +48,6 @@ export function layerFontSize(baseSize: number, layer: string): number {
   return Math.max(10, Math.round(baseSize * captionLayerScale(layer)));
 }
 
-/** How many layer-steps above the bottom anchor a layer renders — exported for tests. */
-export function layerStackOffset(layer: string): number {
-  return captionLayerIndex(layer);
-}
-
 export function drawCaptionSegment(
   ctx: CanvasRenderingContext2D,
   seg: CaptionSegment,
