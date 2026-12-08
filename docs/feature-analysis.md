@@ -89,10 +89,10 @@ races the render's stale `project`.
 | Colour grade: 16 look tiles showing *your own* video on hover | Partial | We have 11 CSS presets and RGB curves, but no per-tile live thumbnails |
 | `.cube` LUT import | **Built** | `lib/fx/lut.ts` + `lutCache.ts`; see below |
 | 22 in/out layer animations | Not built | Our transitions exist but per-layer entrance/exit presets do not |
-| Image layers (PNG/JPG/WebP logo) | Not built | Needs decode + the same blend/opacity path PiP already has |
-| Gradient layers | Not built | Capify 1.1.1; canvas gradient fill + keyframes |
-| Subtitle export as WebVTT | Not built | SRT path exists; VTT is a format swap on the same writer |
-| Per-clip hide + per-audio-row mute | Not built | Track `muted` exists; per-row eye/mute UI does not |
+| Image layers (PNG/JPG/WebP logo) | **Built** | `PipClip.media = 'image'`, own image cache in preview + export; inherits blend/keyframes |
+| Gradient layers | **Built** | `TimedOverlay.kind = 'gradient'`, linear at any angle or radial, per-stop alpha, full-frame switch |
+| Subtitle export as WebVTT | **Already existed** | `buildVttFromSegments` + `exportVtt` ship WEBVTT with dot-millisecond stamps; my earlier row was wrong. Covered by smoke. |
+| Per-row eye + mute | **Built** | Eye/mute on the Video row **and** the V2–V5/A1–A5 lanes |
 | "AI models download once / keep on device" | Out of scope | Concerns Capify's hosted model cache, not a local editor |
 | IDM-safe sound loading, export retry on network loss | Out of scope | Workarounds for their server-hosted media model |
 | PWA offline install, hosted AI (avatar, TTS, upscale, colorize) | Out of scope | Requires a server; explicitly excluded from this project |
