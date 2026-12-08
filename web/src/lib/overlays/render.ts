@@ -146,11 +146,37 @@ export async function drawOverlays(
       // Decode failure → overlay skipped; export keeps running (see gif.ts)
     }
 
+    // Gradient layer (Capify: + Layer > Gradient). Two stops, each with its own
+    // alpha, linear at any angle or radial from the middle out.
+    if (overlay.kind === 'gradient' && overlay.gradient) {
+      const g = overlay.gradient;
+      const rgb1 = hexToRgb(g.color);
+      const rgb2 = hexToRgb(g.color2);
+      const w = g.fullFrame ? frameW * 2 : size;
+      const h = g.fullFrame ? frameH * 2 : size;
+      let grad: CanvasGradient;
+      if (g.shape === 'radial') {
+        grad = ctx.createRadialGradient(0, 0, 0, 0, 0, Math.max(w, h) / 2);
+      } else {
+        const rad = (g.angle * Math.PI) / 180;
+        const dx = (Math.cos(rad) * w) / 2;
+        const dy = (Math.sin(rad) * h) / 2;
+        grad = ctx.createLinearGradient(-dx, -dy, dx, dy);
+      }
+      grad.addColorStop(0, `rgba(${rgb1},${Math.min(1, Math.max(0, g.opacity))})`);
+      grad.addColorStop(1, `rgba(${rgb2},${Math.min(1, Math.max(0, g.opacity2))})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(-w / 2, -h / 2, w, h);
+    }
+
     // Selection indicator (preview only)
     if (opts.highlight && opts.selectedId === overlay.id) {
+      // A full-frame gradient is the whole frame, so outline the frame — a
+      // patch-sized box would misrepresent what the layer covers.
+      const fullFrameGrad = overlay.kind === 'gradient' && overlay.gradient?.fullFrame;
       const isGif = overlay.kind === 'gif';
-      const w = isGif ? size : size;
-      const h = isGif ? size * 0.85 : size;
+      const w = fullFrameGrad ? frameW * 2 : isGif ? size : size;
+      const h = fullFrameGrad ? frameH * 2 : isGif ? size * 0.85 : size;
       ctx.strokeStyle = 'rgba(245,197,24,0.9)';
       ctx.lineWidth = Math.max(2, base * 0.004);
       ctx.setLineDash([base * 0.02, base * 0.014]);

@@ -330,9 +330,25 @@ export interface PropertyKeyframe {
   curve?: KeyframeCurve; // per-keyframe custom bezier (overrides `ease` outgoing)
 }
 
+/** A two-colour gradient layer (Capify 1.1.1: + Layer > Gradient). */
+export interface GradientSettings {
+  /** Linear angle in degrees (0 = left→right). Ignored for radial. */
+  angle: number;
+  /** 'linear' or a centre-out radial. */
+  shape: 'linear' | 'radial';
+  color: string;
+  color2: string;
+  /** 0..1 alpha at the first stop (the other end is usually clear). */
+  opacity: number;
+  /** 0..1 alpha at the second stop. */
+  opacity2: number;
+  /** Cover the whole frame (true) or sit as a sized layer (false). */
+  fullFrame: boolean;
+}
+
 export interface TimedOverlay {
   id: string;
-  kind: 'gif' | 'shape';
+  kind: 'gif' | 'shape' | 'gradient';
   url?: string; // gif: remote source (Giphy) — decoded + cached at use time
   shape?: ShapeId; // shape: which vector shape to draw
   color?: string; // shape: hex fill/stroke
@@ -347,6 +363,7 @@ export interface TimedOverlay {
   keyframes?: PropertyKeyframe[]; // animated x/y/scale/rotation/opacity
   glow?: StickerGlow | null; // soft halo that follows the sticker (body-fx look)
   blendMode?: import('./lib/fx/blend').BlendMode; // layer blend (Capify: 16 modes)
+  gradient?: GradientSettings; // gradient layers
 }
 
 export interface PipClip {

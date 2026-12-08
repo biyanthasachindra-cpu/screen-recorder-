@@ -956,6 +956,22 @@ ${Array.from({ length: 8 }, (_, i) => {
   ok('V1 flags are addressable too', setTrackFlag(withTracks, 'V1', 'hidden', true).tracks.find((t: never) => (t as never as {id:string}).id === 'V1').hidden === true);
 }
 
+// 11) Gradient layers
+{
+  const proj = emptyProject('grad');
+  const g = addOverlay(proj, {
+    id: 'ov-grad', kind: 'gradient', start: 0, end: 4, x: 0.5, y: 0.5, scale: 2, rotation: 0,
+    gradient: { angle: 90, shape: 'linear', color: '#f5c518', color2: '#000000', opacity: 0.55, opacity2: 0, fullFrame: true },
+  } as never);
+  ok('gradient layer is stored', g.overlays.length === 1 && g.overlays[0].kind === 'gradient');
+  ok('gradient keeps its settings', g.overlays[0].gradient?.shape === 'linear' && g.overlays[0].gradient?.opacity2 === 0);
+  ok('overlay scale clamps to the layer range', g.overlays[0].scale === 2);
+  const updated = updateOverlay(g, 'ov-grad', { gradient: { ...g.overlays[0].gradient!, shape: 'radial' } });
+  ok('gradient shape can be changed to radial', updated.overlays[0].gradient?.shape === 'radial');
+  const blended = updateOverlay(updated, 'ov-grad', { blendMode: 'screen' });
+  ok('gradient layers accept blend modes', blended.overlays[0].blendMode === 'screen');
+}
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 
 process.exit(failures === 0 ? 0 : 1);

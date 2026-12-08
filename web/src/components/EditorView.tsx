@@ -1564,6 +1564,36 @@ export default function EditorView() {
     toast('success', 'Sticker added at the playhead');
   };
 
+  // Gradient layer — starts full-frame so it reads as a wash, then the user can
+  // turn it into a sized layer from the inspector.
+  const addGradientOverlay = () => {
+    const id = uid('ov');
+    mutateProject((p) =>
+      addOverlay(p, {
+        id,
+        kind: 'gradient',
+        start: tRef.current,
+        end: tRef.current + 4,
+        x: 0.5,
+        y: 0.5,
+        scale: 2,
+        rotation: 0,
+        gradient: {
+          angle: 90,
+          shape: 'linear',
+          color: '#f5c518',
+          color2: '#000000',
+          opacity: 0.55,
+          opacity2: 0,
+          fullFrame: true,
+        },
+      }),
+    );
+    setSelectedOverlayId(id);
+    setSelectedPipId(null);
+    toast('success', 'Gradient layer added');
+  };
+
   const addShapeOverlay = (shape: (typeof SHAPES)[number]['id']) => {
     const id = uid('ov');
     mutateProject((p) =>
@@ -2657,6 +2687,14 @@ export default function EditorView() {
             </div>
           )}
 
+          <button
+            className="btn btn-sm btn-ghost btn-block"
+            style={{ marginBottom: 6 }}
+            onClick={addGradientOverlay}
+          >
+            + Gradient layer
+          </button>
+
           {elementTab === 'shapes' && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 4 }}>
               {SHAPES.map((shape) => (
@@ -2736,6 +2774,53 @@ export default function EditorView() {
                     {BLEND_MODES.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
                   </select>
                 </div>
+                {ov.kind === 'gradient' && ov.gradient && (
+                  <div style={{ marginTop: 6 }} data-testid="gradient-controls">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span className="dim" style={{ fontSize: 9.5, width: 40 }}>Angle</span>
+                      <input type="range" min={0} max={360} step={1}
+                        value={ov.gradient.angle}
+                        aria-label="Gradient angle"
+                        disabled={ov.gradient.shape === 'radial'}
+                        onChange={(e) => mutateProject((pr) => updateOverlay(pr, ov.id, { gradient: { ...ov.gradient!, angle: Number(e.target.value) } }))}
+                        style={{ flex: 1 }} />
+                      <span style={{ fontSize: 9, width: 30, textAlign: 'right' }}>{Math.round(ov.gradient.angle)}°</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                      <span className="dim" style={{ fontSize: 9.5, width: 40 }}>Shape</span>
+                      <button className={`btn btn-sm ${ov.gradient.shape === 'linear' ? 'btn-gold' : 'btn-ghost'}`} style={{ flex: 1, padding: '2px 6px', fontSize: 9.5 }}
+                        onClick={() => mutateProject((pr) => updateOverlay(pr, ov.id, { gradient: { ...ov.gradient!, shape: 'linear' } }))}>Linear</button>
+                      <button className={`btn btn-sm ${ov.gradient.shape === 'radial' ? 'btn-gold' : 'btn-ghost'}`} style={{ flex: 1, padding: '2px 6px', fontSize: 9.5 }}
+                        onClick={() => mutateProject((pr) => updateOverlay(pr, ov.id, { gradient: { ...ov.gradient!, shape: 'radial' } }))}>Radial</button>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                      <span className="dim" style={{ fontSize: 9.5, width: 40 }}>From</span>
+                      <input type="color" value={ov.gradient.color} aria-label="Gradient colour one"
+                        onChange={(e) => mutateProject((pr) => updateOverlay(pr, ov.id, { gradient: { ...ov.gradient!, color: e.target.value } }), false)}
+                        style={{ width: 26, height: 20, padding: 0, border: 'none', background: 'none' }} />
+                      <input type="range" min={0} max={1} step={0.01} value={ov.gradient.opacity} aria-label="Gradient opacity one"
+                        onChange={(e) => mutateProject((pr) => updateOverlay(pr, ov.id, { gradient: { ...ov.gradient!, opacity: Number(e.target.value) } }))}
+                        style={{ flex: 1 }} />
+                      <span style={{ fontSize: 9, width: 28, textAlign: 'right' }}>{Math.round(ov.gradient.opacity * 100)}%</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                      <span className="dim" style={{ fontSize: 9.5, width: 40 }}>To</span>
+                      <input type="color" value={ov.gradient.color2} aria-label="Gradient colour two"
+                        onChange={(e) => mutateProject((pr) => updateOverlay(pr, ov.id, { gradient: { ...ov.gradient!, color2: e.target.value } }), false)}
+                        style={{ width: 26, height: 20, padding: 0, border: 'none', background: 'none' }} />
+                      <input type="range" min={0} max={1} step={0.01} value={ov.gradient.opacity2} aria-label="Gradient opacity two"
+                        onChange={(e) => mutateProject((pr) => updateOverlay(pr, ov.id, { gradient: { ...ov.gradient!, opacity2: Number(e.target.value) } }))}
+                        style={{ flex: 1 }} />
+                      <span style={{ fontSize: 9, width: 28, textAlign: 'right' }}>{Math.round(ov.gradient.opacity2 * 100)}%</span>
+                    </div>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, fontSize: 9.5 }}>
+                      <input type="checkbox" checked={ov.gradient.fullFrame}
+                        aria-label="Gradient fills the frame"
+                        onChange={(e) => mutateProject((pr) => updateOverlay(pr, ov.id, { gradient: { ...ov.gradient!, fullFrame: e.target.checked }, scale: e.target.checked ? 2 : 0.6 }))} />
+                      Fill the whole frame
+                    </label>
+                  </div>
+                )}
                 {ov.kind === 'shape' && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
                     <span className="dim" style={{ fontSize: 9.5 }}>Colour</span>
