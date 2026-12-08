@@ -17,6 +17,8 @@ import { decodeGifRaw, frameIndexAt } from '../src/lib/overlays/gif';
 import { parseCubeLut, trilinear, identityLut as makeIdentityLut, applyLutToImageData } from '../src/lib/fx/lut';
 import { registerLut, listLuts, clearLuts } from '../src/lib/fx/lutCache';
 import { LAYER_ANIMATIONS, sampleLayerAnim, layerAnimCss, NEUTRAL_ANIM } from '../src/lib/fx/layerAnim';
+import { formatBytes, probeBackendAgainst } from '../src/lib/media/backend';
+import { blobUrlToFile } from '../src/lib/media/toFile';
 import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
 import { sampleKeyframes, upsertKeyframe, removeKeyframe, hasPropertyKeyframes } from '../src/lib/timeline/keyframes';
 import { addPipClip, updatePipClip, removePipClip, addOverlayKeyframe, removeOverlayKeyframe } from '../src/lib/timeline/project';
@@ -1012,6 +1014,33 @@ ${Array.from({ length: 8 }, (_, i) => {
   })());
 }
 
-console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
+const pending: Promise<void>[] = [];
 
-process.exit(failures === 0 ? 0 : 1);
+// 14) Media backend client contract — against the real exported helpers
+{
+  ok('formatBytes formats KB', formatBytes(500) === '1 KB', formatBytes(500));
+  ok('formatBytes formats MB', formatBytes(2_500_000) === '3 MB', formatBytes(2_500_000));
+  ok('formatBytes formats GB', formatBytes(1_500_000_000) === '1.5 GB', formatBytes(1_500_000_000));
+  // Async assertions are collected and awaited once at the end of the file,
+  // because the smoke bundle is emitted as CommonJS (no top-level await).
+  pending.push((async () => {
+    // probeBackend must resolve, never reject, when nothing is listening.
+    const empty = await probeBackendAgainst('http://127.0.0.1:1');
+    ok('probeBackend resolves offline instead of throwing', empty.status === 'offline', empty.status);
+    ok(
+      'offline state carries a usable reason',
+      empty.status === 'offline' && typeof empty.reason === 'string' && empty.reason.length > 10,
+    );
+    // blobUrlToFile must refuse urls it cannot read back as bytes.
+    ok('blobUrlToFile rejects http urls', (await blobUrlToFile('http://example.com/a.mp4', 'x')) === null);
+    ok('blobUrlToFile rejects empty input', (await blobUrlToFile(null, 'x')) === null);
+  })());
+}
+
+(async () => {
+  for (const job of pending) await job;
+  console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
+  process.exit(failures === 0 ? 0 : 1);
+})();
+// No synchronous process.exit here: it would terminate the process before the
+// awaited assertions above had a chance to run, silently skipping them.

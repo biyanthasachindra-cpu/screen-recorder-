@@ -95,7 +95,9 @@ races the render's stale `project`.
 | Per-row eye + mute | **Built** | Eye/mute on the Video row **and** the V2–V5/A1–A5 lanes |
 | "AI models download once / keep on device" | Out of scope | Concerns Capify's hosted model cache, not a local editor |
 | IDM-safe sound loading, export retry on network loss | Out of scope | Workarounds for their server-hosted media model |
-| PWA offline install, hosted AI (avatar, TTS, upscale, colorize) | Out of scope | Requires a server; explicitly excluded from this project |
+| Local media backend: upscaling + offline TTS | **Built** | `web/server/` — bundled ffmpeg and espeak-ng; see [local-backend.md](local-backend.md) |
+| Neural super-resolution / colourisation / avatars | Blocked | Weights live on hosts this machine cannot reach; reported unavailable rather than faked |
+| PWA offline install | Out of scope | Not a server feature; excluded |
 
 ## Verification for this pass
 

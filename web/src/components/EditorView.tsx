@@ -71,6 +71,7 @@ import { registerLut, getLut } from '../lib/fx/lutCache';
 import type { ClipHsl } from '../types';
 import CurveEditor from './CurveEditor';
 import LookTiles from './LookTiles';
+import BackendPanel from './BackendPanel';
 import { SHAPES, shapeThumbnail, SHAPE_DEFAULT_COLOR } from '../lib/overlays/shapes';
 import { readGiphyKey, writeGiphyKey, searchGiphyStickers, GiphyError, type GiphySticker } from '../lib/overlays/giphy';
 import { drawOverlays, drawPipSampled } from '../lib/overlays/render';
@@ -602,6 +603,33 @@ export default function EditorView() {
     src.start(when, offset);
     voiceoverRef.current = src;
   };
+  // Offline voiceover from the local backend. Mirrors generateVoiceover but
+  // takes the finished WAV from the server and decodes it in-browser, so the
+  // same runtime cache and export path serve both engines.
+  const addVoiceoverFromBlob = async (blob: Blob) => {
+    try {
+      const ctx = getSharedAudioContext();
+      const arrayBuf = await blob.arrayBuffer();
+      const buffer = await ctx.decodeAudioData(arrayBuf);
+      const id = uid('vo');
+      cacheVoiceover(id, buffer);
+      const label = 'Local voice (offline)';
+      mutateProject((p) => ({
+        ...p,
+        voiceover: {
+          id,
+          text: label,
+          voice: label,
+          at: Math.round(tRef.current * 100) / 100,
+          duration: Math.round(buffer.duration * 100) / 100,
+        },
+      }));
+      toast('success', `Voiceover added — ${buffer.duration.toFixed(1)}s at the playhead`);
+    } catch (err) {
+      toast('warn', err instanceof Error ? err.message : 'Could not add that voice track');
+    }
+  };
+
   const generateVoiceover = async () => {
     const text = voText.trim();
     if (!text) { toast('warn', 'Write the voiceover script first'); return; }
@@ -2401,6 +2429,14 @@ export default function EditorView() {
               Del after <ArrowRightToLine size={12} />
             </button>
           </div>
+        </div>
+
+        {/* Local media backend: offline voice generation and video upscaling */}
+        <div>
+          <BackendPanel
+            sourceUrl={activeClip?.sourceUrl ?? null}
+            onAudioReady={(blob) => void addVoiceoverFromBlob(blob)}
+          />
         </div>
 
         {/* Filters — CapCut-style looks with intensity */}
