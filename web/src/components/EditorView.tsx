@@ -70,6 +70,7 @@ import { parseCubeLut } from '../lib/fx/lut';
 import { registerLut, getLut } from '../lib/fx/lutCache';
 import type { ClipHsl } from '../types';
 import CurveEditor from './CurveEditor';
+import LookTiles from './LookTiles';
 import { SHAPES, shapeThumbnail, SHAPE_DEFAULT_COLOR } from '../lib/overlays/shapes';
 import { readGiphyKey, writeGiphyKey, searchGiphyStickers, GiphyError, type GiphySticker } from '../lib/overlays/giphy';
 import { drawOverlays, drawPipSampled } from '../lib/overlays/render';
@@ -1019,6 +1020,15 @@ export default function EditorView() {
   }, [activeClip, srcSize, stageSize, outAspect, frameBox, t]);
 
   const clipFilterStr = useMemo(() => composeClipFilter(activeClip), [activeClip]);
+  // Hovering a look tile previews that look on the real video without applying it.
+  const [hoverLook, setHoverLook] = useState<string | null>(null);
+  // A hovered look overrides the clip's own filter in the preview only.
+  const previewLookStr = useMemo(() => {
+    if (!hoverLook) return null;
+    const preset = FILTER_PRESETS.find((f) => f.id === hoverLook);
+    if (!preset) return null;
+    return preset.id === 'none' ? 'none' : preset.css(selectedClip?.filterIntensity ?? 0.85);
+  }, [hoverLook, selectedClip?.filterIntensity]);
   const gradeNeeded = useMemo(() => hasColorGrade(activeClip), [activeClip]);
   // Everything that changes the graded pixels. The draw loop skips frames while
   // the video is paused and its time has not moved, so without this dependency a
@@ -1151,7 +1161,8 @@ export default function EditorView() {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.save();
-      ctx.filter = clipFilterStr === 'none' ? 'none' : clipFilterStr;
+      const lookStr = previewLookStr ?? clipFilterStr;
+      ctx.filter = lookStr === 'none' ? 'none' : lookStr;
       ctx.drawImage(video, 0, 0, vw, vh);
       ctx.restore();
       try {
@@ -1166,7 +1177,7 @@ export default function EditorView() {
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gradeNeeded, playing, activeClip?.id, clipFilterStr, gradeSignature]);
+  }, [gradeNeeded, playing, activeClip?.id, clipFilterStr, previewLookStr, gradeSignature]);
 
   // ── Overlays (stickers/GIFs/shapes): preview canvas + drag handling ───────
   const hasOverlays = project.overlays.length > 0 || (project.pip ?? []).length > 0 || Boolean(project.textTemplate);
@@ -1935,7 +1946,7 @@ export default function EditorView() {
                     onEnded={() => setPlaying(false)}
                     onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
                     data-testid="base-video"
-                    style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', filter: clipFilterStr }}
+                    style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', filter: previewLookStr ?? clipFilterStr }}
                   />
                   {gradeNeeded && <canvas ref={gradeCanvasRef} data-testid="grade-canvas" style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
                 </div>
@@ -1947,7 +1958,7 @@ export default function EditorView() {
                   onEnded={() => setPlaying(false)}
                   onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
                   data-testid="base-video"
-                  style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000', filter: clipFilterStr }}
+                  style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000', filter: previewLookStr ?? clipFilterStr }}
                 />
               )}
             </div>
@@ -2395,26 +2406,19 @@ export default function EditorView() {
         {/* Filters — CapCut-style looks with intensity */}
         <div>
           <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Palette size={12} /> Filters <span style={{ color: 'var(--text-faint)' }}>· selected clip</span></div>
-          <div className="effect-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
-            {FILTER_PRESETS.map((preset) => {
-              const active = selectedClip
-                ? preset.id === 'none'
-                  ? !selectedClip.filterId || selectedClip.filterId === 'none'
-                  : selectedClip.filterId === preset.id
-                : preset.id === 'none';
-              return (
-                <button
-                  key={preset.id}
-                  className={`effect-btn${active ? ' active' : ''}`}
-                  disabled={!selectedClip}
-                  onClick={() => selectedClipId && mutateProject((p) => setClipFilter(p, selectedClipId, preset.id))}
-                  title={preset.id === 'none' ? 'Clear the colour filter' : `Apply the ${preset.label} filter`}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
-          </div>
+          <LookTiles
+            presets={FILTER_PRESETS}
+            getSource={() => videoRef.current}
+            hasSource={Boolean(activeClip)}
+            activeId={selectedClip?.filterId ?? 'none'}
+            onPick={(id) => selectedClipId && mutateProject((p) => setClipFilter(p, selectedClipId, id))}
+            onHover={(id) => setHoverLook(id)}
+          />
+          {hoverLook && (
+            <p className="faint" style={{ fontSize: 9, marginTop: 4 }}>
+              Previewing <strong>{FILTER_PRESETS.find((f) => f.id === hoverLook)?.label ?? hoverLook}</strong> — click a tile to apply it.
+            </p>
+          )}
           <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
             <span className="dim" style={{ fontSize: 10.5 }}>Intensity</span>
             <input

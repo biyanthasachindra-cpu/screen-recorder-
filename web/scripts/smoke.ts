@@ -997,6 +997,21 @@ ${Array.from({ length: 8 }, (_, i) => {
   ok('layerAnimCss is empty when neutral', layerAnimCss(NEUTRAL_ANIM) === '');
 }
 
+// 13) Colour-look presets used by the tile grid
+{
+  ok('11 looks offered for the tiles', FILTER_PRESETS.length === 11);
+  ok('every look except none produces a filter string', FILTER_PRESETS.filter((f) => f.id !== 'none').every((f) => f.css(0.85).length > 0));
+  ok('look css varies between presets', new Set(FILTER_PRESETS.filter((f) => f.id !== 'none').map((f) => f.css(0.85))).size === 10);
+  ok('look css scales with intensity', (() => {
+    const mono = FILTER_PRESETS.find((f) => f.id === 'mono')!;
+    return mono.css(1) !== mono.css(0.2);
+  })());
+  ok('every look has a unique id and label', (() => {
+    return new Set(FILTER_PRESETS.map((f) => f.id)).size === FILTER_PRESETS.length &&
+      new Set(FILTER_PRESETS.map((f) => f.label)).size === FILTER_PRESETS.length;
+  })());
+}
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 
 process.exit(failures === 0 ? 0 : 1);
