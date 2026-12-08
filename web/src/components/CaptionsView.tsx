@@ -18,12 +18,16 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
-import { CAPTION_STYLES, STYLE_CATEGORIES, CAPTION_STYLE_MAP } from '../lib/captions/styles';
+import { ALL_CAPTION_STYLES as CAPTION_STYLES, STYLE_CATEGORIES, CAPTION_STYLE_MAP } from '../lib/captions/styles';
+import { CaptionLine, CaptionStack } from './CaptionPreview';
+import { CAPTION_FONTS, FONT_CATEGORIES, cssFontStack } from '../lib/captions/fonts';
 import { parseSrt, segmentsFromSrt, buildSrtFromSegments, segmentText } from '../lib/captions/srt';
 import { singlishToSinhala } from '../lib/captions/singlish';
+import { CAPTION_LAYER_IDS, captionLayerLabel, captionLayerScale, captionLayerIndex, nextFreeLayer } from '../lib/captions/layers';
 import { alignScriptToAsr } from '../lib/captions/scriptSync';
-import { transcribeAudio, translateSegments, WHISPER_MODELS } from '../lib/captions/whisper';
+import { transcribeAudio, translateSegments, WHISPER_MODELS, NLLB_LANGS, type NllbLangName } from '../lib/captions/whisper';
 import { downloadTextFile, exportSrt } from '../lib/export/exporter';
+import { polishTextsWithGemini, readGeminiKey, realignWords } from '../lib/captions/gemini';
 import type { CaptionSegment, CaptionWord } from '../types';
 import { uid } from '../lib/captions/srt';
 
@@ -52,6 +56,7 @@ export default function CaptionsView() {
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const [t, setT] = useState(0);
+  const [fontPreviewId, setFontPreviewId] = useState<string>('');
   const [playing, setPlaying] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [progress, setProgress] = useState<{ file?: string; pct?: number; status: string } | null>(null);
@@ -61,6 +66,8 @@ export default function CaptionsView() {
   const [singlish, setSinglish] = useState('api den karanne sinhala captions');
   const [scriptDraft, setScriptDraft] = useState('');
   const [scriptSyncing, setScriptSyncing] = useState(false);
+  const [extraLang, setExtraLang] = useState<NllbLangName>('Tamil');
+  const [addingLayer, setAddingLayer] = useState(false);
   const [singlishOut, setSinglishOut] = useState('');
   const [smartFilter, setSmartFilter] = useState(false);
   const [translating, setTranslating] = useState(false);
@@ -69,12 +76,19 @@ export default function CaptionsView() {
 
   const primary = useMemo(() => project.captions.filter((s) => s.layer === 'primary'), [project.captions]);
   const secondary = useMemo(() => project.captions.filter((s) => s.layer === 'secondary'), [project.captions]);
+  const extraLayers = useMemo(
+    () => CAPTION_LAYER_IDS.filter((id) => id !== 'primary' && id !== 'secondary')
+      .map((layer) => ({ layer, segments: project.captions.filter((s) => s.layer === layer) }))
+      .filter((entry) => entry.segments.length > 0),
+    [project.captions],
+  );
   const allWords = useMemo(() => primary.flatMap((s) => s.words), [primary]);
   const lowConfidence = allWords.filter((w) => (w.confidence ?? 1) < 0.62).length;
   const activeStyleId = primary[0]?.styleId ?? 'classic-white';
 
-  const activePrimary = primary.find((s) => t >= s.words[0]?.start - 0.06 && t <= s.words[s.words.length - 1]?.end + 0.2);
-  const activeSecondary = secondary.find((s) => t >= s.words[0]?.start - 0.06 && t <= s.words[s.words.length - 1]?.end + 0.2);
+  const activeExtraLayers = extraLayers
+    .map(({ layer, segments }) => ({ layer, active: segments.find((s) => t >= s.words[0]?.start - 0.06 && t <= s.words[s.words.length - 1]?.end + 0.2) }))
+    .filter((entry) => entry.active) as { layer: string; active: CaptionSegment }[];
 
   useEffect(() => {
     const v = videoRef.current;
@@ -155,6 +169,112 @@ export default function CaptionsView() {
     } finally {
       setTranscribing(false);
       setProgress(null);
+    }
+  };
+
+  // ── Optional: Gemini transcript polish (creator's own API key) ────────────
+  const polishWithGemini = async () => {
+    const segs = project.captions.filter((s) => s.layer === 'primary');
+    if (!segs.length) {
+      toast('warn', 'Generate captions first — Gemini polishes the primary layer');
+      return;
+    }
+    const key = readGeminiKey();
+    if (!key) {
+      toast('warn', 'Add your Gemini API key on the AI Models page — it stays in your browser');
+      return;
+    }
+    setTranslating(true);
+    setTranslateProgress('Asking Gemini to polish punctuation and spelling…');
+    try {
+      const texts = segs.map(segmentText);
+      const polished = await polishTextsWithGemini(texts, key);
+      mutateProject((p) => {
+        const next = [...p.captions];
+        let i = 0;
+        for (const seg of p.captions) {
+          if (seg.layer !== 'primary') continue;
+          const polishedText = polished[i];
+          i += 1;
+          if (!polishedText?.trim()) continue;
+          const idx = next.findIndex((s2) => s2.id === seg.id);
+          next[idx] = { ...seg, words: realignWords(polishedText, seg.words) };
+        }
+        return { ...p, captions: next };
+      });
+      toast('success', 'Transcript polished — word timings kept (re-timed only where the word count changed)');
+    } catch (e: any) {
+      toast('error', `Gemini polish failed: ${e?.message ?? e}`);
+    } finally {
+      setTranslating(false);
+      setTranslateProgress('');
+    }
+  };
+
+  // ── Layer stack (up to 5 caption layers) ─────────────────────────────────
+  const presentLayers = useMemo(
+    () => CAPTION_LAYER_IDS.filter((id) => project.captions.some((c) => c.layer === id)),
+    [project.captions],
+  );
+
+  const removeLayer = (layerId: string) => {
+    if (layerId === 'primary') {
+      toast('warn', 'The primary layer cannot be removed — delete captions instead');
+      return;
+    }
+    mutateProject((p) => ({ ...p, captions: p.captions.filter((c) => c.layer !== layerId) }));
+    toast('info', `${captionLayerLabel(layerId)} removed`);
+  };
+
+  const addTranslationLayer = async () => {
+    if (!primary.length) {
+      toast('warn', 'Generate captions first — translation builds off the primary layer');
+      return;
+    }
+    const free = nextFreeLayer(presentLayers);
+    if (!free) {
+      toast('warn', 'Five layers is the ceiling — remove a layer to add another');
+      return;
+    }
+    setAddingLayer(true);
+    setTranslating(true);
+    setTranslateProgress(`Loading NLLB-200 for ${extraLang}…`);
+    try {
+      const primarySi = primary.some((seg) => /[\u0D80-\u0DFF]/.test(seg.words.map((w) => w.text).join(' ')));
+      const srcCode = primarySi ? NLLB_LANGS.Sinhala : NLLB_LANGS.English;
+      const tgtCode = NLLB_LANGS[extraLang];
+      const texts = primary.map(segmentText);
+      const translated = await translateSegments(texts, { src: srcCode, tgt: tgtCode }, (p) =>
+        setTranslateProgress(p.progress ? `${p.status} ${Math.round(p.progress)}%` : p.status),
+      );
+      mutateProject((p) => {
+        const next = [...p.captions];
+        let i = 0;
+        for (const seg of p.captions) {
+          if (seg.layer !== 'primary') continue;
+          const text = translated[i] ?? '';
+          i += 1;
+          next.push({
+            id: `seg-${free}-${seg.id}`,
+            words: seg.words.map((w, j) => ({
+              ...w,
+              id: `w-${free}-${seg.id}-${j}`,
+              text: text.split(/\s+/)[j] ?? (j === 0 ? text : ''),
+            })),
+            styleId: 'classic-white',
+            layer: free,
+            lang: extraLang === 'Sinhala' ? 'si' : extraLang === 'English' ? 'en' : 'mixed',
+          });
+        }
+        return { ...p, captions: next };
+      });
+      toast('success', `${captionLayerLabel(free)} added (${extraLang}) — edit words inline like any layer`);
+    } catch (e: any) {
+      toast('error', `Layer translation failed: ${e?.message ?? e}`);
+    } finally {
+      setAddingLayer(false);
+      setTranslating(false);
+      setTranslateProgress('');
     }
   };
 
@@ -325,18 +445,14 @@ export default function CaptionsView() {
             <video ref={videoRef} src={project.sourceUrl} playsInline preload="auto" style={{ outline: 'none' }} />
           )}
           <div className="preview-grid" />
-          {/* Secondary (English) layer */}
-          {activeSecondary && (
-            <div className="caption-overlay secondary">
-              <CaptionLine seg={activeSecondary} t={t} fontScale={0.62} fontFamily={settings.fontFamily} timing={settings.captionTiming} />
-            </div>
-          )}
-          {/* Primary layer */}
-          {activePrimary && (
-            <div className="caption-overlay primary">
-              <CaptionLine seg={activePrimary} t={t} fontScale={settings.captionFontScale} fontFamily={settings.fontFamily} timing={settings.captionTiming} />
-            </div>
-          )}
+          {/* Caption layers — shared renderer with the Edit preview */}
+          <CaptionStack
+            captions={project.captions}
+            t={t}
+            fontFamily={settings.fontFamily}
+            timing={settings.captionTiming}
+            fontScale={settings.captionFontScale}
+          />
           {/* Center play toggle */}
           {!playing && (
             <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', pointerEvents: 'none' }}>
@@ -413,65 +529,6 @@ export default function CaptionsView() {
         </div>
 
         {/* Style browser */}
-        <div className="panel" style={{ padding: 12 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <div className="h2" style={{ fontSize: 11 }}><Type size={12} style={{ verticalAlign: -1 }} /> {CAPTION_STYLES.length} caption styles</div>
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-              <span className="faint" style={{ fontSize: 10 }}>Font</span>
-              <select
-                value={settings.fontFamily}
-                onChange={(e) => setSettings({ fontFamily: e.target.value as any })}
-                style={{ background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '5px 7px', fontSize: 11 }}
-              >
-                <option value="abhaya">Abhaya Libre (FM-Abhaya compatible)</option>
-                <option value="noto-sinhala">Noto Serif Sinhala</option>
-                <option value="system">Inter (Latin)</option>
-              </select>
-              <input
-                type="range" min={0.75} max={1.35} step={0.05} value={settings.captionFontScale}
-                onChange={(e) => setSettings({ captionFontScale: Number(e.target.value) })}
-                title="Caption size"
-                style={{ width: 80 }}
-              />
-            </div>
-          </div>
-          <div className="category-tabs" style={{ margin: '10px 0' }}>
-            {['All', ...STYLE_CATEGORIES].map((c) => (
-              <button key={c} className="category-tab" data-active={category === c} onClick={() => setCategory(c)}>
-                {c}
-              </button>
-            ))}
-          </div>
-          <div className="style-grid">
-            {CAPTION_STYLES.filter((s) => category === 'All' || s.category === category).map((style) => (
-              <button
-                key={style.id}
-                className={`style-card ${activeStyleId === style.id ? 'active' : ''}`}
-                onClick={() => { applyStyleToAll(style.id, 'primary'); toast('success', `Style “${style.name}” applied to all caption lines`); }}
-                title={`${style.name} · ${style.category}`}
-              >
-                <span
-                  className="style-preview sinhala"
-                  style={{
-                    ...(style.gradientCss
-                      ? { backgroundImage: style.gradientCss, WebkitBackgroundClip: 'text', backgroundClip: 'text', WebkitTextFillColor: 'transparent' }
-                      : { color: style.colorCss }),
-                    textShadow: style.gradientCss ? 'none' : style.textShadowCss,
-                    background: style.backdrop !== 'none' ? style.backgroundCss : undefined,
-                    padding: style.backdrop !== 'none' ? '2px 10px' : undefined,
-                    borderRadius: style.backdrop === 'pill' ? 999 : style.backdrop && style.backdrop !== 'none' ? 6 : undefined,
-                    fontWeight: style.fontWeight,
-                    textTransform: style.uppercase ? 'uppercase' : 'none',
-                  }}
-                >
-                  {PREVIEW_SAMPLE.split(' ')[0]}
-                </span>
-                <span className="style-name">{style.name}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-
         {/* Singlish → Sinhala */}
         <div className="panel singlish-box" style={{ padding: 12 }}>
           <div className="h2" style={{ fontSize: 11 }}><Languages size={12} style={{ verticalAlign: -1 }} /> Singlish → Sinhala</div>
@@ -520,11 +577,11 @@ export default function CaptionsView() {
           </div>
         </div>
 
-        {/* Bilingual layer */}
+        {/* Bilingual + multi-layer stack */}
         <div className="panel" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="h2" style={{ fontSize: 11 }}><Languages size={12} style={{ verticalAlign: -1 }} /> Bilingual captions (Sinhala + English)</div>
+          <div className="h2" style={{ fontSize: 11 }}><Languages size={12} style={{ verticalAlign: -1 }} /> Bilingual captions — layer stack (up to 5)</div>
           <p className="dim" style={{ fontSize: 11, lineHeight: 1.5 }}>
-            Add a synchronised English second layer under your Sinhala (or vice-versa) — perfect for island-wide audiences.
+            Add a synchronised English second layer under your Sinhala (or vice-versa), then stack more translation layers — up to five in total, each automatically shrinking and stacking above the last.
           </p>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button className="btn btn-sm" onClick={buildSecondaryLayer} disabled={!primary.length}>Build English layer</button>
@@ -534,7 +591,113 @@ export default function CaptionsView() {
             </button>
             {secondary.length > 0 && <span className="badge-si" style={{ alignSelf: 'center' }}>{secondary.length} EN lines</span>}
           </div>
+          {/* Extra layer stack — NLLB can translate to any supported language */}
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <select
+              value={extraLang}
+              onChange={(e) => setExtraLang(e.target.value as NllbLangName)}
+              style={{ background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '6px 8px', fontSize: 11 }}
+              aria-label="Extra layer language"
+            >
+              {Object.keys(NLLB_LANGS).filter((l) => l !== 'English').map((l) => <option key={l} value={l}>{l}</option>)}
+            </select>
+            <button className="btn btn-sm btn-ghost" onClick={addTranslationLayer} disabled={addingLayer || !primary.length || !nextFreeLayer(presentLayers)}>
+              {addingLayer ? <Loader2 size={13} className="spin" /> : <Wand2 size={13} />}
+              {addingLayer ? 'Translating…' : 'Add translation layer'}
+            </button>
+          </div>
+          {presentLayers.length > 1 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {presentLayers.filter((l) => l !== 'primary').map((l) => (
+                <div key={l} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 10.5 }}>
+                  <span className="badge-si" style={{ minWidth: 74, textAlign: 'center' }}>{captionLayerLabel(l)}</span>
+                  <span className="dim">scale ×{captionLayerScale(l).toFixed(2)} · bottom-to-top #{captionLayerIndex(l)}</span>
+                  <button className="btn btn-sm btn-ghost" style={{ padding: '2px 8px', marginLeft: 'auto' }} onClick={() => removeLayer(l)} title="Remove this layer">×</button>
+                </div>
+              ))}
+            </div>
+          )}
           {translateProgress && <div className="faint" style={{ fontSize: 10.5 }}>{translateProgress}</div>}
+        </div>
+      </div>
+
+      {/* ─────────── Style browser (middle column) ─────────── */}
+      <div className="caption-styles-pane">
+        <div className="panel caption-styles-card" style={{ padding: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="h2" style={{ fontSize: 11 }}><Type size={12} style={{ verticalAlign: -1 }} /> {CAPTION_STYLES.length} caption styles</div>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <span className="faint" style={{ fontSize: 10 }}>Font</span>
+              <select
+                value={settings.fontFamily}
+                onChange={(e) => setSettings({ fontFamily: e.target.value as any })}
+                title="Sinhala script font used when a style does not pin its own face"
+                style={{ background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '5px 7px', fontSize: 11 }}
+              >
+                <option value="abhaya">Abhaya Libre (FM-Abhaya compatible)</option>
+                <option value="noto-sinhala">Noto Serif Sinhala</option>
+                <option value="system">Inter (Latin)</option>
+              </select>
+              <select
+                value={fontPreviewId}
+                onChange={(e) => setFontPreviewId(e.target.value)}
+                title="Preview the style cards in a specific face"
+                style={{ background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '5px 7px', fontSize: 11 }}
+              >
+                {FONT_CATEGORIES.map((cat) => (
+                  <optgroup key={cat} label={cat}>
+                    {CAPTION_FONTS.filter((f) => f.category === cat).map((f) => (
+                      <option key={f.id} value={f.id}>{f.name}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+              <input
+                type="range" min={0.75} max={1.35} step={0.05} value={settings.captionFontScale}
+                onChange={(e) => setSettings({ captionFontScale: Number(e.target.value) })}
+                title="Caption size"
+                style={{ width: 80 }}
+              />
+            </div>
+          </div>
+          <div className="category-tabs" style={{ margin: '10px 0' }}>
+            {['All', ...STYLE_CATEGORIES].map((c) => (
+              <button key={c} className="category-tab" data-active={category === c} onClick={() => setCategory(c)}>
+                {c}
+              </button>
+            ))}
+          </div>
+          <div className="style-grid">
+            {CAPTION_STYLES.filter((s) => category === 'All' || s.category === category).map((style) => (
+              <button
+                key={style.id}
+                className={`style-card ${activeStyleId === style.id ? 'active' : ''}`}
+                onClick={() => { applyStyleToAll(style.id, 'primary'); toast('success', `Style “${style.name}” applied to all caption lines`); }}
+                title={`${style.name} · ${style.category}`}
+              >
+                <span
+                  className="style-preview sinhala"
+                  style={{
+                    ...(style.gradientCss
+                      ? { backgroundImage: style.gradientCss, WebkitBackgroundClip: 'text', backgroundClip: 'text', WebkitTextFillColor: 'transparent' }
+                      : { color: style.colorCss }),
+                    textShadow: style.gradientCss ? 'none' : style.textShadowCss,
+                    background: style.backdrop !== 'none' ? style.backgroundCss : undefined,
+                    padding: style.backdrop !== 'none' ? '2px 10px' : undefined,
+                    borderRadius: style.backdrop === 'pill' ? 999 : style.backdrop && style.backdrop !== 'none' ? 6 : undefined,
+                    fontWeight: style.fontWeight,
+                    fontStyle: style.italic || style.fontItalic ? 'italic' : 'normal',
+                    fontFamily: cssFontStack(style.fontId ?? fontPreviewId),
+                    letterSpacing: style.tracking ? `${style.tracking}em` : undefined,
+                    textTransform: style.uppercase ? 'uppercase' : 'none',
+                  }}
+                >
+                  {PREVIEW_SAMPLE.split(' ')[0]}
+                </span>
+                <span className="style-name">{style.name}</span>
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -548,6 +711,10 @@ export default function CaptionsView() {
                 ⚠ {lowConfidence} to check
               </button>
             )}
+            <button className="btn btn-sm btn-ghost" onClick={polishWithGemini} disabled={translating || !primary.length} title="Fix punctuation/spelling with Gemini (your own API key — set it on the AI Models page)">
+              {translating ? <Loader2 size={13} className="spin" /> : <Wand2 size={13} />}
+              Polish with Gemini
+            </button>
             <span className="faint" style={{ fontSize: 10.5 }}>{allWords.length} words</span>
           </div>
         </div>
@@ -573,6 +740,14 @@ export default function CaptionsView() {
                   <button className="seg-time" onClick={() => seekTo(seg.words[0]?.start ?? 0)} title="Jump to line" style={{ textDecoration: 'underline dotted' }}>
                     {formatClock(seg.words[0]?.start ?? 0)} → {formatClock(seg.words[seg.words.length - 1]?.end ?? 0)}
                   </button>
+                  {seg.speaker && (
+                    <span
+                      title="Offline diarisation — heuristic voice clustering"
+                      style={{ fontSize: 9, fontWeight: 800, letterSpacing: '0.5px', padding: '2px 6px', borderRadius: 999, border: '1px solid', borderColor: seg.speaker === 'Speaker 1' ? 'rgba(124,196,255,0.5)' : 'rgba(255,170,80,0.5)', color: seg.speaker === 'Speaker 1' ? '#7cc4ff' : '#ffaa50' }}
+                    >
+                      {seg.speaker === 'Speaker 1' ? 'S1' : 'S2'}
+                    </span>
+                  )}
                   <button className="icon-toggle" style={{ width: 24, height: 24 }} onClick={() => removeSegment(seg.id)} title="Delete line">
                     <Trash2 size={12} />
                   </button>
@@ -638,120 +813,3 @@ export default function CaptionsView() {
 }
 
 // ── Live caption line renderer (mirrors export styling) ─────────────────────
-function CaptionLine({
-  seg,
-  t,
-  fontScale,
-  fontFamily,
-  timing = 'word',
-}: {
-  seg: CaptionSegment;
-  t: number;
-  fontScale: number;
-  fontFamily: 'abhaya' | 'noto-sinhala' | 'system';
-  timing?: 'word' | 'line';
-}) {
-  const style = CAPTION_STYLE_MAP[seg.styleId] ?? CAPTION_STYLE_MAP['classic-white'];
-  const segStart = seg.words[0]?.start ?? 0;
-  const segEnd = seg.words[seg.words.length - 1]?.end ?? segStart + 1;
-  const cps = Math.max(18, seg.words.reduce((n, w) => n + w.text.length + 1, 0) / Math.max(0.8, segEnd - segStart));
-  const typedBudget = style.animation === 'typing' ? Math.floor((t - segStart) * cps) : Number.POSITIVE_INFINITY;
-
-  let charBudget = typedBudget;
-  const font =
-    fontFamily === 'abhaya'
-      ? '"Abhaya Libre","Noto Serif Sinhala",serif'
-      : fontFamily === 'noto-sinhala'
-        ? '"Noto Serif Sinhala",serif'
-        : 'Inter,system-ui,sans-serif';
-
-  const wordsToShow: { word: CaptionWord; display: string; active: boolean }[] = [];
-  for (const w of seg.words) {
-    if (style.animation === 'typing') {
-      if (charBudget <= 0) break;
-      const take = Math.min(w.text.length, charBudget);
-      if (take <= 0) break;
-      wordsToShow.push({ word: w, display: w.text.slice(0, take), active: take >= w.text.length });
-      charBudget -= w.text.length + 1;
-    } else if (timing === 'line') {
-      // Line timing — the whole sentence appears at once (Capify “line mode”); nothing dims.
-      wordsToShow.push({ word: w, display: w.text, active: true });
-    } else {
-      const visible = t >= w.start - 0.06;
-      if (!visible) continue;
-      const active = t >= w.start - 0.04 && t <= w.end + 0.12;
-      wordsToShow.push({ word: w, display: w.text, active });
-    }
-  }
-
-  const containerStyle: CSSProperties = {
-    fontFamily: font,
-    fontWeight: style.fontWeight,
-    fontStyle: style.italic ? 'italic' : 'normal',
-    fontSize: `${Math.round(2.6 * fontScale * (fontFamily === 'system' ? 1 : 1.06))}vw`,
-    textTransform: style.uppercase ? 'uppercase' : 'none',
-    letterSpacing: style.letterSpacing ? `${style.letterSpacing}px` : undefined,
-    background: style.backdrop && style.backdrop !== 'none' ? (style.backgroundCss ?? 'rgba(0,0,0,0.75)') : undefined,
-    padding: style.backdrop && style.backdrop !== 'none' ? '0.12em 0.55em' : undefined,
-    borderRadius: style.backdrop === 'pill' ? 999 : style.backdrop && style.backdrop !== 'none' ? 12 : undefined,
-  };
-
-  return (
-    <div className="cap-line sinhala" style={containerStyle}>
-      {wordsToShow.map(({ word, display, active }) => {
-        const hlMode = style.hlMode;
-        const hlColor = style.hl ?? '#ffe234';
-        const isKeyword = /\d/.test(word.text) || word.text.length >= 6 || /^[A-Z0-9]{3,}$/.test(word.text);
-        const baseSolid = { color: style.colorCss, textShadow: style.textShadowCss } as CSSProperties;
-        const wordStyle: CSSProperties = style.gradientCss
-          ? {
-              backgroundImage: style.gradientCss,
-              WebkitBackgroundClip: 'text',
-              backgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
-              color: 'transparent',
-            }
-          : { ...baseSolid };
-
-        // Keyword emphasis (Bunny's “keywords” highlight mode)
-        if (hlMode === 'keywords' && isKeyword) {
-          wordStyle.color = hlColor;
-          delete wordStyle.backgroundImage;
-          delete (wordStyle as any).WebkitTextFillColor;
-          wordStyle.textShadow = style.textShadowCss ?? `0 0 14px ${hlColor}55`;
-        }
-        // Active-word / fill modes (Bunny's karaoke modes)
-        if (hlMode === 'active' || hlMode === 'fill') {
-          delete wordStyle.backgroundImage;
-          delete (wordStyle as any).WebkitTextFillColor;
-          if (active) {
-            wordStyle.color = hlColor;
-            wordStyle.textShadow = style.textShadowCss ?? `0 2px 4px rgba(0,0,0,0.8)`;
-          } else {
-            wordStyle.color = style.id === 'word-reveal' ? 'rgba(255,255,255,0.28)' : style.colorCss;
-          }
-        }
-        if (style.unspokenDim !== undefined && !active && hlMode !== 'keywords') {
-          wordStyle.opacity = style.unspokenDim;
-        }
-        // Motion accents
-        if ((style.animation === 'word-pop' || style.animation === 'bounce') && active) {
-          wordStyle.transform = 'scale(1.22)';
-          wordStyle.filter = 'brightness(1.25)';
-        } else if (style.animation === 'slam') {
-          const local = Math.min(1, Math.max(0, (t - word.start) / 0.3));
-          const eased = 1 - Math.pow(1 - local, 3);
-          wordStyle.transform = `scale(${2.25 - 1.25 * eased})`;
-          wordStyle.filter = `brightness(${1.6 - 0.6 * eased})`;
-        }
-        wordStyle.display = 'inline-block';
-        wordStyle.transition = 'transform 0.12s ease, opacity 0.18s ease';
-        return (
-          <span key={word.id} className="cap-word" style={wordStyle}>
-            {display}
-          </span>
-        );
-      })}
-    </div>
-  );
-}

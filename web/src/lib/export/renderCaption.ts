@@ -2,6 +2,9 @@
 // Used by the export pipeline; mirrors the CSS look of the live preview.
 
 import { CAPTION_STYLE_MAP, type CaptionStyle } from '../captions/styles';
+import { captionLayerIndex, captionLayerScale } from '../captions/layers';
+import { canvasFontStack } from '../captions/fonts';
+import { groupLines, lineColor, lineFont, lineItalic, lineTilt, sweepPhase, ghostCopies } from '../captions/fx';
 import type { CaptionSegment, CaptionWord } from '../../types';
 
 export interface CaptionDrawOptions {
@@ -9,8 +12,10 @@ export interface CaptionDrawOptions {
   height: number;
   fontScale: number;
   fontFamily: string;
-  layer: 'primary' | 'secondary';
+  layer: string;
   timing?: 'word' | 'line';
+  /** Vertical anchor 0..1 (0 = top edge, 1 = bottom edge). Default = bottom stack. */
+  anchor?: number;
 }
 
 const MAX_LINE_CHARS = 34;
@@ -37,6 +42,12 @@ function activeColor(style: CaptionStyle, wordT: number): string {
   return style.fill;
 }
 
+/** Size (px) of a layer's font for a given base height — exported for tests. */
+export function layerFontSize(baseSize: number, layer: string): number {
+  if (layer === 'secondary') return Math.round(baseSize * 0.62);
+  return Math.max(10, Math.round(baseSize * captionLayerScale(layer)));
+}
+
 export function drawCaptionSegment(
   ctx: CanvasRenderingContext2D,
   seg: CaptionSegment,
@@ -46,8 +57,7 @@ export function drawCaptionSegment(
   const style = CAPTION_STYLE_MAP[seg.styleId] ?? CAPTION_STYLE_MAP['classic-white'];
   const { width, height, fontScale, fontFamily, layer } = opts;
   const baseSize = Math.round(height * 0.056 * fontScale);
-  const secondarySize = Math.round(baseSize * 0.62);
-  const fontSize = layer === 'secondary' ? secondarySize : baseSize;
+  const fontSize = layerFontSize(baseSize, layer);
 
   const segStart = seg.words[0]?.start ?? 0;
   const fontName =
@@ -57,13 +67,18 @@ export function drawCaptionSegment(
         ? '"Noto Serif Sinhala",serif'
         : 'Inter,system-ui,sans-serif';
   const weight = style.fontWeight;
-  const fontString = `${style.italic ? 'italic ' : ''}${weight} ${fontSize}px ${fontName}`;
+  // Style-level font (Typography set) wins over the global font setting.
+  const styleFamily = style.fontId ? canvasFontStack(style.fontId, weight, Boolean(style.italic || style.fontItalic)) : null;
+  const fontString = styleFamily
+    ? styleFamily.replace('48px', `${fontSize}px`)
+    : `${style.italic ? 'italic ' : ''}${weight} ${fontSize}px ${fontName}`;
 
   ctx.save();
   ctx.font = fontString;
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
-  if (style.letterSpacing) (ctx as any).letterSpacing = `${style.letterSpacing}px`;
+  if (style.tracking) (ctx as any).letterSpacing = `${style.tracking * fontSize}px`;
+  else if (style.letterSpacing) (ctx as any).letterSpacing = `${style.letterSpacing}px`;
 
   // Typing animation budget
   const totalChars = seg.words.reduce((n, w) => n + w.text.length + 1, 0);
@@ -71,16 +86,32 @@ export function drawCaptionSegment(
   const typedChars =
     style.animation === 'typing' ? Math.floor((t - segStart) * cps) : Number.POSITIVE_INFINITY;
 
-  const lines = linesOf(seg.words);
+  const lines = groupLines(seg.words, style.fx);
   const lineHeight = fontSize * 1.18;
   const blockHeight = lines.length * lineHeight;
   // Primary caption near bottom; secondary above it.
+  const stack = captionLayerIndex(layer);
+  const baseOffset = height * 0.085;
+  const perLayer = height * 0.078; // primary sits lowest; each extra layer nudges up
+  // An explicit anchor moves the whole caption block; layers still stack from it.
   const anchorY =
-    layer === 'primary' ? height - height * 0.085 - blockHeight / 2 : height - height * 0.085 - blockHeight / 2 - height * 0.115;
+    opts.anchor != null
+      ? Math.min(
+          height - blockHeight / 2 - 2,
+          Math.max(blockHeight / 2 + 2, opts.anchor * height - Math.min(stack, 4) * perLayer),
+        )
+      : height - baseOffset - blockHeight / 2 - Math.min(stack, 4) * perLayer;
 
   let charBudget = typedChars;
 
   lines.forEach((lineWords, li) => {
+    const fx = style.fx;
+    const colorPalette = fx?.lineColors;
+    const tiltDeg = lineTilt(fx, li);
+    const thisLineColor = lineColor(fx, li, style.fill || '#ffffff');
+    const thisLineFontId = lineFont(fx, li, style.fontId);
+    const thisLineItalic = lineItalic(fx, li, Boolean(style.italic || style.fontItalic));
+    const lineHeightPx = fontSize * (fx?.lineGap ?? 1.18);
     const lineText = lineWords.map((w) => w.text).join(' ');
     let displayText = '';
     for (const w of lineWords) {
@@ -95,8 +126,21 @@ export function drawCaptionSegment(
     }
     const measured = ctx.measureText(lineText);
     const lineWidth = measured.width;
-    const lineY = anchorY + li * lineHeight;
+    const lineY = anchorY + li * lineHeightPx;
     const lineX = width / 2 - lineWidth / 2;
+
+    // ── Per-line font / slant (multi-colour stacks mix faces per line)
+    if (thisLineFontId) {
+      ctx.font = canvasFontStack(thisLineFontId, weight, thisLineItalic).replace('48px', `${fontSize}px`);
+    } else if (thisLineItalic !== Boolean(style.italic)) {
+      ctx.font = canvasFontStack(undefined, weight, thisLineItalic).replace('48px', `${fontSize}px`);
+    }
+    if (tiltDeg) {
+      ctx.save();
+      ctx.translate(width / 2, lineY);
+      ctx.rotate((tiltDeg * Math.PI) / 180);
+      ctx.translate(-width / 2, -lineY);
+    }
 
     // ── Backdrop ────────────────────────────────────────────────────────────
     if (style.backdrop && style.backdrop !== 'none') {
@@ -171,6 +215,11 @@ export function drawCaptionSegment(
         const local = Math.min(1, Math.max(0, (t - wordStart + 0.08) / 0.3));
         dy = (1 - local) * fontSize * 0.55;
         alpha = local;
+      } else if (style.animation === 'flicker') {
+        // Neon flicker — deterministic pseudo-random dips so export is reproducible
+        const h = Math.sin(Math.floor(t * 14) * 12.9898 + wordStart * 78.233 + wText.length * 37.719) * 43758.5453;
+        const r = h - Math.floor(h);
+        alpha = r > 0.22 ? 1 : 0.3;
       }
 
       if (style.animation === 'word-pop' || style.animation === 'pop' || style.animation === 'bounce' || style.animation === 'slam') {
@@ -218,13 +267,80 @@ export function drawCaptionSegment(
         ctx.globalAlpha = alpha * style.unspokenDim;
       }
 
+      // ── Ghost echoes: faded copies trailing the word (Akira-style stacking)
+      const ghosts = ghostCopies(fx);
+      if (ghosts.length && !(fx?.ghostActiveOnly && !wordActive)) {
+        for (const g of ghosts) {
+          ctx.save();
+          ctx.globalAlpha = alpha * g.alpha;
+          if (g.blur > 0) {
+            ctx.shadowColor = fillValue as string;
+            ctx.shadowBlur = g.blur;
+          }
+          ctx.fillStyle = thisLineColor;
+          ctx.fillText(wText, cursorX + g.dx * fontSize, lineY + g.dy * fontSize);
+          ctx.restore();
+        }
+      }
+
+      // ── Base glyph paint
+      const finalFill = colorPalette && colorPalette.length ? thisLineColor : fillValue;
       if (style.stroke && style.strokeWidth) {
         ctx.strokeStyle = style.stroke;
         ctx.lineWidth = Math.max(1.5, fontSize * style.strokeWidth);
         ctx.strokeText(wText, cursorX, lineY);
       }
-      ctx.fillStyle = fillValue as any;
+      ctx.fillStyle = finalFill as any;
       ctx.fillText(wText, cursorX, lineY);
+
+      // ── Light sweep: a bright band clipped to the glyphs, sliding across
+      if (fx?.sweepSpeed) {
+        const ph = sweepPhase(fx, t, li);
+        const bandW = (fx.sweepWidth ?? 0.45) * fontSize;
+        const bandX = cursorX + ph * (wWidth + bandW * 2) - bandW;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(bandX, lineY - fontSize, bandW, fontSize * 2);
+        ctx.clip();
+        ctx.globalAlpha = alpha * 0.85;
+        ctx.fillStyle = fx.sweepColor ?? 'rgba(255,255,255,0.75)';
+        ctx.fillText(wText, cursorX, lineY);
+        ctx.restore();
+      }
+
+      // ── Strike-through on the active word
+      if (fx?.strike) {
+        ctx.save();
+        ctx.shadowBlur = 0;
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = fx.strikeColor ?? (finalFill as string);
+        ctx.lineWidth = Math.max(2, fontSize * 0.06);
+        ctx.beginPath();
+        ctx.moveTo(cursorX, lineY + fontSize * 0.02);
+        ctx.lineTo(cursorX + wWidth, lineY + fontSize * 0.02);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // ── Script underline: a curved flowing stroke under the word
+      if (fx?.underlineScript) {
+        ctx.save();
+        ctx.shadowBlur = 0;
+        ctx.globalAlpha = alpha * 0.9;
+        ctx.strokeStyle = fx.underlineColor ?? (finalFill as string);
+        ctx.lineWidth = Math.max(1.5, fontSize * 0.055);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        const y0 = lineY + fontSize * 0.42;
+        ctx.moveTo(cursorX - fontSize * 0.05, y0);
+        ctx.bezierCurveTo(
+          cursorX + wWidth * 0.3, y0 + fontSize * 0.16,
+          cursorX + wWidth * 0.7, y0 - fontSize * 0.13,
+          cursorX + wWidth + fontSize * 0.05, y0 + fontSize * 0.03,
+        );
+        ctx.stroke();
+        ctx.restore();
+      }
 
       // Karaoke underline sweep
       if (style.id === 'underline-sweep' && wordActive) {
@@ -242,6 +358,7 @@ export function drawCaptionSegment(
     }
     void displayText;
     void activeColor;
+    if (tiltDeg) ctx.restore();
   });
 
   ctx.restore();

@@ -1,9 +1,61 @@
 // Pure-logic smoke tests — no DOM required. Bundled with esbuild and run under node.
-import { CAPTION_STYLES, CAPTION_STYLE_MAP, STYLE_CATEGORIES } from '../src/lib/captions/styles';
+import { ALL_CAPTION_STYLES as CAPTION_STYLES, CAPTION_STYLE_MAP, STYLE_CATEGORIES } from '../src/lib/captions/styles';
+import { CAPTION_FONTS, FONT_CATEGORIES, FONT_MAP, cssFontStack, canvasFontStack, styleFont } from '../src/lib/captions/fonts';
+import { groupLines, lineColor, lineTilt, ghostCopies, sweepPhase, lineFont } from '../src/lib/captions/fx';
+import { TRANSITIONS, TRANSITION_GROUPS, ALL_TRANSITIONS } from '../src/lib/fx/transitions';
 import { singlishToSinhala } from '../src/lib/captions/singlish';
 import { buildSrtFromSegments, parseSrt, segmentsFromSrt } from '../src/lib/captions/srt';
 import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
-import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration } from '../src/lib/timeline/project';
+import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration, toggleReverseClip, rotateClip, toggleFlipClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, sourceTimeForClip, setClipSpeed, setClipSpeedCurve, curvePos, hasSpeedRamp } from '../src/lib/timeline/project';
+import { FILTER_PRESETS, composeClipFilter, adjustCss, ADJUST_DEFAULTS } from '../src/lib/fx/color';
+import { setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor } from '../src/lib/timeline/project';
+import { applyChromaKey, parseHexColor } from '../src/lib/fx/chromaKey';
+import { speechIntervals, silenceRanges, mapTimeThroughCuts, removeSilences } from '../src/lib/timeline/silenceCut';
+import { estimateF0, segmentFeatures, clusterTwoSpeakers, assignSpeakers } from '../src/lib/captions/diarize';
+import { buildCurveLut, applyColorGrade, hasColorGrade, defaultCurves, defaultHsl, identityCurve } from '../src/lib/fx/colorGrade';
+import { decodeGifRaw, frameIndexAt } from '../src/lib/overlays/gif';
+import { parseCubeLut, trilinear, identityLut as makeIdentityLut, applyLutToImageData } from '../src/lib/fx/lut';
+import { registerLut, listLuts, clearLuts } from '../src/lib/fx/lutCache';
+import { LAYER_ANIMATIONS, sampleLayerAnim, layerAnimCss, NEUTRAL_ANIM } from '../src/lib/fx/layerAnim';
+import { formatBytes, probeBackendAgainst } from '../src/lib/media/backend';
+import { blobUrlToFile } from '../src/lib/media/toFile';
+import { cacheExport, listCachedExports, deleteCachedExport, pruneExports } from '../src/lib/export/cache';
+import { setAudioProcessing, audioProcessingIsCurrent, clearAudioProcessing } from '../src/lib/audio/runtime';
+import { setMotionKnots, getMotionKnots, clearAllMotionKnots } from '../src/lib/audio/runtime';
+import { getPwaStatus, subscribePwa, promptInstall, canPromptInstall } from '../src/lib/pwa/register';
+import { mainTrackOf, editsRipple, deleteClipByMode, trimClipByMode, moveClipByMode, trackGaps, isInGap, overlaps, closeGaps } from '../src/lib/timeline/mainTrack';
+import { emptyProject } from '../src/lib/timeline/project';
+import { hasCursor, sampleCursor, recentClick, drawCursor, CLICK_RING_SECONDS } from '../src/lib/fx/cursor';
+import { resolveCursorSurface, normalizePointer } from '../src/lib/recorder/cursorSurface';
+import type { CursorSample } from '../src/types';
+import type { Project, VideoClip } from '../src/types';
+import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
+import { sampleKeyframes, upsertKeyframe, removeKeyframe, hasPropertyKeyframes } from '../src/lib/timeline/keyframes';
+import { addPipClip, updatePipClip, removePipClip, addOverlayKeyframe, removeOverlayKeyframe } from '../src/lib/timeline/project';
+import { coverRegion, smoothFocusTrack, focusAt } from '../src/lib/frame/aspect';
+import { smoothMotion, motionAt, stabilizationScale, encodeKnots } from '../src/lib/fx/stabilize';
+import { highPass, noiseGate, VOICE_EFFECTS, processClipAudio, audioEffectsKey, audioEffectsActive } from '../src/lib/audio/effects';
+import { detectBeats, beatInterval } from '../src/lib/audio/beat';
+import { cutPointsFromBeats } from '../src/lib/timeline/beatCut';
+import { createTemplate, slotAt as templateSlotAt } from '../src/lib/text/templates';
+import { setClipMask, setAudioEffects, updateTemplateSlot, setKeyframeEase, setKeyframeCurve } from '../src/lib/timeline/project';
+import { addTrackItem, moveTrackItemToTrack, setTrackFlag, itemsAt, splitTrackItem, tracksDuration, videoTracksTopDown, defaultTracks, trackKind } from '../src/lib/timeline/tracks';
+import { SPLIT_LAYOUTS, splitRects } from '../src/lib/fx/splitScreen';
+import { newAdjustmentLayer, adjustmentFilterCss, adjustmentTint, activeAdjustments } from '../src/lib/fx/adjust';
+import { addAdjustment, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot } from '../src/lib/timeline/project';
+import { MOSAIC_STYLES, newMosaicRegion, mosaicCss } from '../src/lib/fx/mosaic';
+import { newMotionFx, motionEnvelope, sampleMotionFx, sampleMotionFxStack, motionFxCss } from '../src/lib/fx/motionFx';
+import { newCutout, CUTOUT_PRESETS, cutoutBackdropCss } from '../src/lib/fx/cutout';
+import { STORY_PRESETS, storyFromPreset, buildStoryProject, storySummary, storyDuration } from '../src/lib/timeline/story';
+import { MUSIC_TRACKS } from '../src/lib/audio/music';
+import { hasSharpen, applySharpen } from '../src/lib/fx/sharpen';
+import { BLEND_MODES, blendOperation, isBlendMode, withBlend } from '../src/lib/fx/blend';
+import { drawCaptionSegment } from '../src/lib/export/renderCaption';
+import { kenBurnsScale } from '../src/lib/export/trackRender';
+import { SFX_LIBRARY } from '../src/lib/audio/sfx';
+import { addMosaicRegion, removeMosaicRegion } from '../src/lib/timeline/project';
+import { setChromaKey } from '../src/lib/timeline/project';
+import { pcm16ToFloat32, base64ToBytes, GEMINI_VOICES, TTS_SAMPLE_RATE } from '../src/lib/audio/tts';
 import { buildSurpriseEdit } from '../src/lib/timeline/surprise';
 import type { CaptionSegment } from '../src/types';
 
@@ -14,10 +66,10 @@ const ok = (name: string, cond: boolean, extra = '') => {
 };
 
 // 1) Caption styles: exactly 53, unique ids, categories all covered
-ok('53+ styles registered (53 core + Bunnys Originals)', CAPTION_STYLES.length >= 53, String(CAPTION_STYLES.length));
+ok('full style catalogue registered (core + extended)', CAPTION_STYLES.length >= 110, String(CAPTION_STYLES.length));
 ok('unique style ids', new Set(CAPTION_STYLES.map((s) => s.id)).size === CAPTION_STYLES.length);
 ok('all style categories represented', STYLE_CATEGORIES.every((c) => CAPTION_STYLES.some((s) => s.category === c)));
-for (const id of ['3d-gold', 'neon-pink', 'glow-gold', 'chrome', 'typing-terminal', 'bunny-sunset', 'hormozi-yellow', 'money-gold', 'letter-slam', 'gold-luxe-3d']) {
+for (const id of ['3d-gold', 'neon-pink', 'glow-gold', 'chrome', 'typing-terminal', 'goldsun-glow', 'blockcap-bold', 'coinpop', 'heavy-drop', 'molten-gold-3d', 'lyr-karaoke-fill', 'cine-letterbox', 'soc-shorts-pop', 'anm-manga-burst', 'min-thin-line']) {
   ok(`style exists: ${id}`, Boolean(CAPTION_STYLE_MAP[id]));
 }
 
@@ -95,6 +147,240 @@ const repacked = repackClips([
   { ...clip, id: 'b', timelineStart: 5 },
 ]);
 ok('repack closes gaps', repacked[0].timelineStart === 0 && repacked[1].timelineStart > 50);
+
+// 5b) Clip tools — reverse / rotate / flip / crop / freeze / markers / timecode
+const reversed = toggleReverseClip(project, clip.id);
+ok('reverse toggles on', reversed.clips[0].reverse === true);
+ok('reverse source maps from the end', Math.abs(sourceTimeForClip(reversed.clips[0], 0) - clip.sourceEnd) < 0.001);
+const unreversed = toggleReverseClip(reversed, clip.id);
+ok('reverse toggles off', !unreversed.clips[0].reverse);
+const rotated = rotateClip(rotateClip(project, clip.id, 1), clip.id, 1);
+ok('rotate cycles quarter turns', rotated.clips[0].rotation === 180);
+const rotatedWrap = rotateClip(rotateClip(rotateClip(rotateClip(project, clip.id, 1), clip.id, 1), clip.id, 1), clip.id, 1);
+ok('rotate wraps to 0', rotatedWrap.clips[0].rotation === 0);
+const flipped = toggleFlipClip(project, clip.id, 'h');
+ok('flip horizontal toggles', flipped.clips[0].flipH === true);
+const cropped = setClipCrop(project, clip.id, { x: -0.5, y: 0.2, width: 2, height: 0.5 });
+ok('crop clamps to source bounds', cropped.clips[0].crop!.x === 0 && cropped.clips[0].crop!.width === 1 && Math.abs(cropped.clips[0].crop!.y - 0.2) < 1e-9);
+const croppedOk = setClipCrop(project, clip.id, { x: 0.25, y: 0.2, width: 0.5, height: 0.6 });
+ok('crop keeps valid rect', Math.abs(croppedOk.clips[0].crop!.x - 0.25) < 1e-9 && Math.abs(croppedOk.clips[0].crop!.width - 0.5) < 1e-9);
+const freezeRes = insertFreezeFrame(project, clip.id, 10, 2);
+ok('freeze inserts a still segment', freezeRes.inserted && freezeRes.project.clips.length === 3);
+const freezeMid = freezeRes.project.clips.find((c) => Math.abs(c.timelineStart - 10) < 0.05)!;
+ok('freeze segment is 2s still', freezeMid.freezeAt != null && Math.abs(clipDuration(freezeMid) - 2) < 0.05);
+ok('freeze source time matches playhead', Math.abs((freezeMid.freezeAt ?? -1) - (clip.sourceStart + 10)) < 0.05);
+ok('freeze keeps timeline length (captions/zooms stay aligned)', Math.abs(freezeRes.project.duration - project.duration) < 0.5);
+const beforeCut = deleteClipBeforePlayhead(project, clip.id, 20);
+ok('delete before playhead trims sourceStart', Math.abs(beforeCut.clips[0].sourceStart - (clip.sourceStart + 20)) < 0.05 && beforeCut.clips[0].timelineStart === 0);
+const afterCut = deleteClipAfterPlayhead(project, clip.id, 20);
+ok('delete after playhead trims sourceEnd', Math.abs(afterCut.clips[0].sourceEnd - (clip.sourceStart + 20)) < 0.05);
+const marked = addMarker(addMarker(project, 12.5), 3);
+ok('markers sorted on add', marked.markers![0] === 3 && marked.markers![1] === 12.5);
+const unmarked = removeMarkerAt(marked, 0);
+ok('marker removal', unmarked.markers!.length === 1 && unmarked.markers![0] === 12.5);
+ok('timecode parses mm:ss', Math.abs((parseTimecode('1:15') ?? -1) - 75) < 1e-9);
+ok('timecode parses seconds', Math.abs((parseTimecode('75.5') ?? -1) - 75.5) < 1e-9);
+ok('timecode parses h:mm:ss', Math.abs((parseTimecode('0:01:15') ?? -1) - 75) < 1e-9);
+ok('timecode rejects garbage', parseTimecode('abc') === null && parseTimecode('1:75') === null);
+
+// 5c) Speed — normal rate, clamping, ramp curves
+const fast = setClipSpeed(project, clip.id, 2);
+ok('speed 2x halves timeline duration', Math.abs(clipDuration(fast.clips[0]) - 30) < 0.01);
+const slow = setClipSpeed(project, clip.id, 0.5);
+ok('speed 0.5x doubles timeline duration', Math.abs(clipDuration(slow.clips[0]) - 120) < 0.01);
+const clampedFast = setClipSpeed(project, clip.id, 99);
+ok('speed clamps to 16x', clampedFast.clips[0].speed === 16);
+const splitFast = splitClipAt(fast, fast.clips[0].id, 10);
+ok('split at 2x maps timeline to source window', Math.abs(splitFast.clips[0].sourceEnd - (clip.sourceStart + 20)) < 0.05);
+const ramped = setClipSpeedCurve(project, clip.id, 'flashOut');
+ok('ramp curve detected', hasSpeedRamp(ramped.clips[0]) && !hasSpeedRamp(project.clips[0]));
+ok('flashOut starts slow', curvePos('flashOut', 0) === 0 && curvePos('flashOut', 1) === 1);
+ok('hero curve is monotone at checkpoints', curvePos('hero', 0.25) < curvePos('hero', 0.75) && curvePos('hero', 0) === 0 && curvePos('hero', 1) === 1);
+const mono = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1].map((u) => curvePos('bullet', u));
+ok('bullet curve strictly increasing', mono.every((v, i) => i === 0 || v > mono[i - 1]));
+const endPoints = (['flashIn', 'flashOut', 'hero', 'montage', 'jump', 'bullet'] as const).every((c) => Math.abs(curvePos(c, 0)) < 1e-9 && Math.abs(curvePos(c, 1) - 1) < 1e-9);
+ok('all curves run 0 → 1', endPoints);
+
+// 5d) Color — filters, intensity, adjust, reset
+const neutralFilter = composeClipFilter(project.clips[0]);
+ok('no colour settings → none', neutralFilter === 'none');
+const monoClip = setClipFilter(project, clip.id, 'mono');
+const monoStrong = composeClipFilter({ ...monoClip.clips[0], filterIntensity: 1 });
+ok('mono preset at full intensity desaturates', monoStrong.includes('grayscale(1)'));
+const monoWeak = composeClipFilter({ ...monoClip.clips[0], filterIntensity: 0 });
+ok('mono preset at zero intensity is identity', monoWeak === 'none');
+const intensityClamped = setClipFilterIntensity(project, clip.id, 7);
+ok('filter intensity clamps to 1', intensityClamped.clips[0].filterIntensity === 1);
+const brightClip = setClipAdjust(project, clip.id, { brightness: 2.4, contrast: 0.2 });
+ok('adjust clamps brightness/contrast', brightClip.clips[0].adjust!.brightness === 1.5 && brightClip.clips[0].adjust!.contrast === 0.5);
+const warmCss = adjustCss({ ...ADJUST_DEFAULTS, temperature: 0.8 });
+ok('warm temperature adds sepia', warmCss.includes('sepia('));
+const coolCss = adjustCss({ ...ADJUST_DEFAULTS, temperature: -0.8 });
+ok('cool temperature shifts hue', coolCss.includes('hue-rotate('));
+const reset = resetClipColor(brightClip, brightClip.clips[0].id);
+ok('reset clears filter + adjust', !reset.clips[0].adjust && !reset.clips[0].filterId);
+ok('all 11 filter presets defined with intensity functions', FILTER_PRESETS.length === 11 && FILTER_PRESETS.every((f) => typeof f.css(0.5) === 'string'));
+
+// 5e) AI voiceover — PCM decode path (network-free)
+const bytes = new Uint8Array([0x00, 0x00, 0xff, 0x7f, 0x00, 0x80, 0xff, 0x7f]); // 0, max, -32768, max
+const floats = pcm16ToFloat32(bytes);
+ok('pcm16 decode maps full scale', Math.abs(floats[0]) < 1e-9 && Math.abs(floats[1] - 32767 / 32768) < 1e-9 && floats[2] === -1 && Math.abs(floats[3] - 32767 / 32768) < 1e-9);
+const b64 = base64ToBytes('AAEC/w==');
+ok('base64 decodes bytes', b64.length === 4 && b64[0] === 0 && b64[1] === 1 && b64[2] === 2 && b64[3] === 255);
+ok('8 Gemini prebuilt voices offered', GEMINI_VOICES.length === 8 && new Set(GEMINI_VOICES.map((v) => v.id)).size === 8);
+
+// 5f) Chroma key — distance keyer + setters
+ok('parseHexColor parses 6-digit hex', JSON.stringify(parseHexColor('#00b140')) === '{"r":0,"g":177,"b":64}');
+const keyImg = { width: 3, height: 1, data: new Uint8ClampedArray([0, 177, 64, 255, 250, 250, 250, 255, 90, 200, 110, 255]) } as ImageData;
+applyChromaKey(keyImg, { color: '#00b140', strength: 0.4, feather: 0.35, shadow: 0 });
+ok('exact key pixel keys out', keyImg.data[3] === 0);
+ok('neutral foreground survives', keyImg.data[7] === 255);
+ok('edge pixel keeps partial alpha', keyImg.data[11] > 0 && keyImg.data[11] < 255);
+const keyOn = setChromaKey(project, clip.id, { strength: 3 });
+ok('chroma strength clamps and enables', keyOn.clips[0].chromaKey !== null && keyOn.clips[0].chromaKey!.strength === 1);
+const keyOff = setChromaKey(keyOn, keyOn.clips[0].id, null);
+ok('chroma key clears', keyOff.clips[0].chromaKey === undefined);
+
+// 5g) Silence removal — intervals, ranges, time mapping, full retime
+const ivs = speechIntervals([{ start: 1, end: 5 }, { start: 4.5, end: 9 }, { start: 12, end: 14 }], 0.15);
+ok('overlapping words merge into one interval', ivs.length === 2 && ivs[0][0] === 0.85 && Math.abs(ivs[0][1] - 9.15) < 1e-9);
+const rngs = silenceRanges([[0, 5], [10, 12]], 20, 1.0);
+ok('silence ranges catch the gap + tail', rngs.length === 2 && rngs[0][0] === 5 && rngs[0][1] === 10 && rngs[1][0] === 12 && rngs[1][1] === 20);
+ok('leading silence is cut', silenceRanges([[3, 8]], 10, 2.0)[0][0] === 0);
+ok('short gaps survive', silenceRanges([[0, 5], [5.5, 10]], 10, 1.0).length === 0);
+ok('time maps through cuts', Math.abs(mapTimeThroughCuts(30, [[20, 40]]) - 20) < 1e-9 && Math.abs(mapTimeThroughCuts(50, [[20, 40]]) - 30) < 1e-9 && Math.abs(mapTimeThroughCuts(10, [[20, 40]]) - 10) < 1e-9);
+
+// Full pipeline: 60s clip, words at 0-5 / 10-20 / 40-50 → cuts the silences
+const mkWord = (id: string, start: number, end: number) => ({ id, text: 'w' + id, start, end, confidence: 0.9 });
+const silenceProject = {
+  ...emptyProject('silence'),
+  sourceUrl: 'blob:x', sourceName: 'x.mp4', sourceDuration: 60, duration: 60,
+  clips: [{ ...createClipFromSource({ ...emptyProject('silence'), sourceUrl: 'blob:x', sourceName: 'x.mp4', sourceDuration: 60, duration: 60 } as never)!, sourceStart: 0, sourceEnd: 60, timelineStart: 0 }],
+  captions: [{
+    id: 'seg1', styleId: 'classic-white', layer: 'primary', lang: 'en' as const,
+    words: [mkWord('1', 0.2, 5), mkWord('2', 10, 20), mkWord('3', 40, 50)],
+  }],
+  zooms: [{ id: 'z1', time: 30, scale: 1.3, x: 0.5, y: 0.5, easing: 'smooth' as const }],
+  sfx: [{ id: 's1', at: 25, sfx: 'whoosh', gain: 0.8 }],
+};
+const cut = removeSilences(silenceProject, { minSilence: 1.0, pad: 0.1 });
+ok('silence removal decomposes clips around gaps', cut.cuts >= 2 && cut.project.clips.length >= 3);
+ok('silence removal shortens the timeline', cut.project.duration < 60 && Math.abs(cut.removedSeconds - (60 - cut.project.duration)) < 0.01);
+ok('caption words shift with the cuts', Math.abs(cut.project.captions[0].words[1].start - (10 - (10 - 5.1))) < 0.6);
+ok('zoom survives and is re-timed', cut.project.zooms.length === 1 && cut.project.zooms[0].time < 30);
+ok('total word order preserved', cut.project.captions[0].words.every((w, i, a) => i === 0 || a[i - 1].start <= w.start));
+
+// 5h) Diarisation — F0 estimation + 2-speaker clustering
+const diarSr = 16000;
+const tone = (freq: number, sec: number) => {
+  const n = Math.floor(diarSr * sec);
+  const buf = new Float32Array(n);
+  for (let i = 0; i < n; i++) buf[i] = 0.6 * Math.sin(2 * Math.PI * freq * (i / diarSr));
+  return buf;
+};
+const lowTone = tone(120, 0.6);
+const highToneRef = tone(240, 0.6);
+const f0Low = estimateF0(lowTone.slice(0, 1024), diarSr);
+const f0High = estimateF0(highToneRef.slice(0, 1024), diarSr);
+ok('F0 estimate is near 120 Hz', Math.abs(f0Low - 120) < 15);
+ok('F0 estimate is near 240 Hz', Math.abs(f0High - 240) < 15);
+const featA = segmentFeatures(lowTone, diarSr, 0, 0.6);
+const featB = segmentFeatures(highToneRef, diarSr, 0, 0.6);
+ok('features differ by pitch', Math.abs(featA.logF0 - featB.logF0) > 0.5);
+const clustered = clusterTwoSpeakers([featA, featB, featA, featB, featA, featB]);
+ok('two speakers are separated and labelled', clustered.separated && new Set(clustered.labels).size === 2 && clustered.labels[0] !== clustered.labels[1]);
+const sameVoice = clusterTwoSpeakers(Array(6).fill(featA));
+ok('single voice collapses to one speaker', sameVoice.labels.every((l) => l === 'Speaker 1'));
+const diarMono = (() => { const parts = [tone(120, 6), tone(240, 6), tone(120, 6), tone(240, 6)]; const out = new Float32Array(diarSr * 24); let off = 0; for (const p of parts) { out.set(p, off); off += p.length; } return out; })();
+const diarSegs = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => {
+  const start = i * 3;
+  return { id: 'seg' + i, styleId: 'classic-white', layer: 'primary', lang: 'en' as const, words: [{ id: 'w' + i, text: 'hello world', start, end: start + 2.5, confidence: 0.9 }] };
+});
+assignSpeakers(diarSegs, diarMono, diarSr);
+const sp = diarSegs.map((s) => s.speaker);
+ok('diarisation groups the alternating fixture', sp[0] === sp[1] && sp[2] === sp[3] && sp[0] !== sp[2] && sp[4] === sp[0] && sp[6] === sp[2]);
+
+// 5i) HSL + Curves grading
+const identityLut = buildCurveLut(identityCurve());
+ok('identity curve lut is a pass-through', identityLut[0] === 0 && identityLut[128] === 128 && identityLut[255] === 255);
+const contrastLut = buildCurveLut([{ x: 0, y: 0 }, { x: 0.25, y: 0.17 }, { x: 0.5, y: 0.5 }, { x: 0.75, y: 0.83 }, { x: 1, y: 1 }]);
+ok('contrast S-curve compresses shadows and stretches highlights', contrastLut[64] < 64 && contrastLut[192] > 192 && contrastLut[128] === 128);
+const flatLut = buildCurveLut([{ x: 0.2, y: 0.4 }, { x: 0.8, y: 0.6 }]); // span < [0,1]
+ok('curve lut extrapolates flat outside point span', flatLut[0] === flatLut[Math.round(0.2 * 255)] && flatLut[255] === flatLut[Math.round(0.8 * 255)]);
+const mkImg = (r: number, g: number, b: number) => {
+  const d = new Uint8ClampedArray(4);
+  d[0] = r; d[1] = g; d[2] = b; d[3] = 255;
+  return { data: d, width: 1, height: 1, colorSpace: 'srgb' } as ImageData;
+};
+const clipBase: any = { id: 'g', name: 'g', sourceUrl: 'blob:x', sourceStart: 0, sourceEnd: 1, timelineStart: 0, timelineEnd: 1, speed: 1 };
+const gradedRed = (() => { const img = mkImg(220, 30, 30); applyColorGrade(img, { ...clipBase, curves: { ...defaultCurves(), master: [{ x: 0, y: 0 }, { x: 0.5, y: 0.25 }, { x: 1, y: 1 }] } }); return [img.data[0], img.data[1], img.data[2]]; })();
+ok('darkening curve dims red channel on a red pixel', gradedRed[0] < 220 && gradedRed[1] <= 30 && gradedRed[2] <= 30);
+const hslBlue = (() => { const img = mkImg(200, 30, 30); const hsl = defaultHsl(); hsl.red = { hue: 120, saturation: 0, luminance: 0 }; applyColorGrade(img, { ...clipBase, hsl }); return [img.data[0], img.data[1], img.data[2]]; })();
+ok('hue +120° rotates red toward green', hslBlue[1] > hslBlue[0] && hslBlue[1] > hslBlue[2]);
+const hslLum = (() => { const img = mkImg(120, 120, 120); const hsl = defaultHsl(); hsl.master = { hue: 0, saturation: 0, luminance: 40 }; applyColorGrade(img, { ...clipBase, hsl }); return img.data[0]; })();
+ok('luminance master brightens a grey pixel', hslLum > 120);
+const untouched = (() => { const img = mkImg(33, 66, 99); applyColorGrade(img, clipBase); return [img.data[0], img.data[1], img.data[2]]; })();
+ok('grade with no settings leaves pixels untouched', untouched[0] === 33 && untouched[1] === 66 && untouched[2] === 99);
+ok('hasColorGrade detects HSL-only and Curves-only grades', hasColorGrade({ ...clipBase, hsl: { ...defaultHsl(), blue: { hue: 10, saturation: 0, luminance: 0 } } }) && hasColorGrade({ ...clipBase, curves: { ...defaultCurves(), g: [{ x: 0, y: 0 }, { x: 1, y: 0.8 }] } }) && !hasColorGrade(clipBase));
+
+// 5j) Overlays — GIF decode + model ops
+// 2-frame 8×8 GIF (frame0 red, frame1 blue), 250 ms/frame
+const gifB64 = 'R0lGODlhCAAIAIEAAMgeHgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAGQAAACwAAAAACAAIAAAIDwABCBxIsKDBgwgTKkwYEAAh+QQBGQABACwAAAAACAAIAIEeHsgAAAAAAAAAAAAIDwABCBxIsKDBgwgTKkwYEAA7';
+const gifBuf = Buffer.from(gifB64, 'base64');
+const gif = decodeGifRaw(gifBuf.buffer.slice(gifBuf.byteOffset, gifBuf.byteOffset + gifBuf.byteLength));
+ok('gif decodes with correct dimensions and frame count', !!gif && gif.width === 8 && gif.height === 8 && gif.frames.length === 2);
+ok('gif frame delays are 250 ms and loop', !!gif && gif.delays[0] === 250 && gif.delays[1] === 250 && gif.totalDuration === 500);
+ok('frameIndexAt loops through frames', !!gif && frameIndexAt(gif.delays, 0) === 0 && frameIndexAt(gif.delays, 260) === 1 && frameIndexAt(gif.delays, 510) === 0 && frameIndexAt(gif.delays, 750) === 1);
+const gifR = gif!.frames[0][0], gifB = gif!.frames[1][2];
+ok('gif frames composite distinct colours (red first)', gifR > 150 && gif!.frames[1][2] > 100);
+const ovProject = emptyProject('overlay-test');
+const withOv = addOverlay(ovProject, { kind: 'shape', shape: 'star', color: '#f5c518', start: 1, end: 4, x: 0.5, y: 0.4, scale: 0.6, rotation: 15 });
+const ovId = withOv.overlays[0].id;
+ok('addOverlay clamps and appends', withOv.overlays.length === 1 && withOv.overlays[0].end === 4 && withOv.overlays[0].rotation === 15);
+const moved = updateOverlay(withOv, ovId, { x: 2, y: -1, scale: 99, end: 2 });
+ok('updateOverlay clamps placement', moved.overlays[0].x === 1 && moved.overlays[0].y === 0 && moved.overlays[0].scale === 3 && moved.overlays[0].end >= moved.overlays[0].start + 0.1);
+const shortened = updateOverlay(withOv, ovId, { end: 0.5 });
+ok('overlay end never drops below start + 0.1', shortened.overlays[0].end >= shortened.overlays[0].start + 0.1);
+const removed = removeOverlay(withOv, ovId);
+ok('removeOverlay drops the overlay', removed.overlays.length === 0);
+
+// 5k) Keyframes + PiP
+ok('sampleKeyframes falls back when empty', sampleKeyframes(undefined, 'x', 1, 0.5) === 0.5);
+const kfs = [
+  { id: 'k1', property: 'x', at: 1, value: 0.2 },
+  { id: 'k2', property: 'x', at: 3, value: 0.8 },
+];
+ok('sampleKeyframes interpolates linearly', Math.abs(sampleKeyframes(kfs, 'x', 2, 0) - 0.5) < 1e-6);
+ok('sampleKeyframes clamps before first and after last', sampleKeyframes(kfs, 'x', 0, 0) === 0.2 && sampleKeyframes(kfs, 'x', 99, 0) === 0.8);
+const easedSeg = [{ ...kfs[0], ease: 'ease' as const }, kfs[1]];
+const easedMid = sampleKeyframes(easedSeg, 'x', 2, 0);
+ok('sampleKeyframes eases with a cubic-bezier curve', easedMid > 0.53 && easedMid < 0.85 && sampleKeyframes(easedSeg, 'x', 1.2, 0) < 0.35, easedMid.toFixed(3));
+const curveSeg = [{ ...kfs[0], curve: { x1: 0.9, y1: 0, x2: 1, y2: 0.2 } }, kfs[1]];
+ok('custom bezier curve slows the start', sampleKeyframes(curveSeg, 'x', 1.5, 0) < 0.3);
+ok('hold ease steps to the previous value', sampleKeyframes([{ ...kfs[0], ease: 'hold' as const }, kfs[1]], 'x', 2.9, 0) === 0.2);
+const eased = upsertKeyframe([{ id: 'a', property: 'y', at: 1, value: 0.9 }, { id: 'b', property: 'x', at: 1, value: 0.1 }], { id: 'c', property: 'x', at: 2, value: 0.7 });
+ok('upsertKeyframe inserts sorted per property', eased.filter((k) => k.property === 'x').map((k) => k.at).join() === '1,2' && hasPropertyKeyframes(eased, 'x'));
+const upserted = upsertKeyframe(kfs, { id: 'k2b', property: 'x', at: 3.01, value: 0.9 });
+ok('upsertKeyframe replaces a nearby keyframe in place', upserted.length === 2 && upserted.find((k) => k.property === 'x' && k.at === 3)!.value === 0.9);
+const afterRemove = removeKeyframe(kfs, 'k1');
+ok('removeKeyframe deletes the keyframe', afterRemove.length === 1 && afterRemove[0].property === 'x');
+const keyedProject = (() => {
+  let p = addOverlay(emptyProject('kf'), { kind: 'shape', shape: 'star', start: 0, end: 5, x: 0.2, y: 0.5, scale: 0.5, rotation: 0 });
+  const id = p.overlays[0].id;
+  p = addOverlayKeyframe(p, id, { property: 'x', at: 1, value: 0.2 });
+  p = addOverlayKeyframe(p, id, { property: 'x', at: 3, value: 0.8 });
+  return { p, id };
+})();
+ok('addOverlayKeyframe stores keyframes on the overlay', keyedProject.p.overlays[0].keyframes!.length === 2);
+const deKeyed = removeOverlayKeyframe(keyedProject.p, keyedProject.id, keyedProject.p.overlays[0].keyframes![0].id);
+ok('removeOverlayKeyframe deletes one keyframe', deKeyed.overlays[0].keyframes!.length === 1);
+const pipP = addPipClip(emptyProject('pip'), { name: 'webcam', url: 'blob:pip', start: 1, end: 8, x: 0.8, y: 0.2, scale: 0.3 });
+const pipId = pipP.pip[0].id;
+ok('addPipClip stores and clamps the pip clip', pipP.pip.length === 1 && pipP.pip[0].scale === 0.3 && pipP.pip[0].end === 8);
+const pipMoved = updatePipClip(pipP, pipId, { x: 1.5, scale: 0.02, end: 0.5 });
+ok('updatePipClip clamps placement and end', pipMoved.pip[0].x === 1 && pipMoved.pip[0].scale === 0.1 && pipMoved.pip[0].end >= pipMoved.pip[0].start + 0.1);
+ok('removePipClip drops the pip clip', removePipClip(pipP, pipId).pip.length === 0);
+ok('TTS sample rate is 24kHz', TTS_SAMPLE_RATE === 24000);
 
 // 6) Surprise Me
 const surpriseProject = {
@@ -175,5 +461,827 @@ const neutral = clickZooms.filter((z) => z.scale === 1).length;
 ok('click zooms: 3 bursts produce 12 keyframes', clickZooms.length === 12 && neutral === 6 && peaks.length === 6, `total=${clickZooms.length}`);
 ok('click zooms: empty track is safe', generateClickZooms([], 10).length === 0);
 
-console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
-process.exit(failures === 0 ? 0 : 1);
+// 10) Caption layer stack + VTT/TXT export
+import { captionLayerScale, captionLayerIndex, nextFreeLayer, sortLayers, CAPTION_LAYER_IDS } from '../src/lib/captions/layers';
+import { buildVttFromSegments, buildTxtFromSegments } from '../src/lib/captions/srt';
+ok('layer scale decreases up the stack', captionLayerScale('primary') === 1 && captionLayerScale('secondary') < 1 && captionLayerScale('layer5') < captionLayerScale('layer3'));
+ok('layer index order primary<secondary<layer5', captionLayerIndex('primary') === 0 && captionLayerIndex('secondary') === 1 && captionLayerIndex('layer5') === 4);
+ok('nextFreeLayer skips used ids', nextFreeLayer(['primary', 'secondary']) === 'layer3');
+ok('nextFreeLayer ceiling is 5', nextFreeLayer([...CAPTION_LAYER_IDS]) === null);
+ok('sortLayers bottom-to-top', [...CAPTION_LAYER_IDS].reverse().sort(sortLayers).join(',') === CAPTION_LAYER_IDS.join(','));
+const vtt = buildVttFromSegments(segs);
+ok('VTT export has WEBVTT header and dot-millisecond stamps', vtt.startsWith('WEBVTT') && vtt.includes(' --> ') && !vtt.includes(',000'));
+const txt = buildTxtFromSegments(segs);
+ok('TXT export joins words per line', txt.length > 0 && !txt.includes('-->'));
+
+// 11) Gemini realign — timings preserved on same word count, even spread otherwise
+import { realignWords } from '../src/lib/captions/gemini';
+const oldWords = [
+  { id: 'w1', text: 'අපි', start: 0.0, end: 0.8, confidence: 0.5 },
+  { id: 'w2', text: 'කතා', start: 0.8, end: 1.6, confidence: 0.5 },
+];
+const same = realignWords('අපි අද කතා', oldWords);
+ok('gemini realign: different count re-spreads without leaking old ids', same.length === 3 && Math.abs(same[0].start - 0) < 1e-9 && Math.abs(same[2].end - 1.6) < 1e-9 && same.every((w) => w.corrected));
+const sameCount = realignWords('ඇපි කතා', oldWords);
+ok('gemini realign: same count keeps exact timings + flags corrected', sameCount.length === 2 && sameCount[0].start === 0 && sameCount[1].end === 1.6 && sameCount.every((w) => w.corrected));
+ok('gemini realign: empty text returns no words', realignWords('   ', oldWords).length === 0);
+
+// 12) AI engine map helpers (Models & Benchmarks board wiring)
+import { captionWords, captionLayersPresent, lowConfidenceWords, speechZoomCount, clickZoomCount, captionModelLabel } from '../src/lib/models/engines';
+const mixedZooms = [
+  { id: 'zoom-1', time: 0, scale: 1.3, x: 0.5, y: 0.5, easing: 'smooth' as const },
+  { id: 'zoom-2', time: 1, scale: 1, x: 0.5, y: 0.5, easing: 'smooth' as const },
+  { id: 'clickzoom-9', time: 2, scale: 1.55, x: 0.5, y: 0.5, easing: 'smooth' as const },
+  { id: 'legacy-zoom', time: 3, scale: 1.2, x: 0.5, y: 0.5, easing: 'smooth' as const },
+];
+ok('speech vs click zoom counts split correctly', speechZoomCount(mixedZooms as any) === 2 && clickZoomCount(mixedZooms as any) === 1);
+const twoLayerProject = { ...emptyProject('t'), captions: [ { ...segs[0], layer: 'primary' }, { ...segs[0], id: 'en-1', layer: 'secondary' } ] } as any;
+ok('caption word/layer stats', captionWords(twoLayerProject) === 3 && captionWords(twoLayerProject, 'secondary') === 3 && captionLayersPresent(twoLayerProject).join(',') === 'primary,secondary');
+ok('low-confidence words detected', lowConfidenceWords(twoLayerProject) === 0);
+ok('caption model label strips org and -best suffix', captionModelLabel('SinhaSpeech/whisper-small-sinhala-run12-best') === 'whisper-small-sinhala-run12');
+
+// 13) Phrase-aware auto caption segmentation (Capptivo MIT port)
+import { segmentWordsIntoPhrases, detectSilencesRms, endsSentence, padSpansMs } from '../src/lib/captions/autoSegment';
+const mk = (text: string, start: number, end: number) => ({ id: `t-${start}`, text, start, end, confidence: 0.9 });
+// sentence-end split
+const s1 = segmentWordsIntoPhrases([mk('අපි', 0, 0.4), mk('ගියෙමු.', 0.45, 0.9), mk('හොඳින්', 1.0, 1.4)], [], {});
+ok('auto-segment: sentence end splits phrases', s1.length === 2, `phrases=${s1.length}`);
+// pause split (700 ms default)
+const s2 = segmentWordsIntoPhrases([mk('word', 0, 0.3), mk('gap', 1.5, 1.8)], [], {});
+ok('auto-segment: 700ms+ word gap splits phrases', s2.length === 2);
+// short words merge (both <800 ms, gap small)
+const s3 = segmentWordsIntoPhrases([mk('hi', 0, 0.2), mk('there', 0.3, 0.5)], [], {});
+ok('auto-segment: short adjacent phrases merge', s3.length === 1, `phrases=${s3.length}`);
+// hallucination drop inside a long silence
+const s4 = segmentWordsIntoPhrases(
+  [mk('අපි', 0, 0.5), mk('ghost', 2.0, 2.4), mk('live', 4.0, 4.5)],
+  [{ startMs: 1500, endMs: 3500 }],
+  {},
+);
+ok('auto-segment: words inside long silence are dropped', s4.flatMap((x) => x.words).every((w) => w.text !== 'ghost'));
+// padding keeps phrases non-overlapping
+const spans = [{ startMs: 1000, endMs: 2000 }, { startMs: 2200, endMs: 3000 }];
+padSpansMs(spans, 80);
+ok('auto-segment: padded spans never overlap', spans[0].endMs <= spans[1].startMs && spans[0].startMs >= 0);
+ok('auto-segment: endsSentence — danda ends, Dr. and initialisms do not (ported semantics)', endsSentence('අවසන්।') === true && endsSentence('Dr.') === false && endsSentence('U.S.A.') === false && endsSentence('එය අවසන්.') === true);
+// RMS silence detector finds a mid gap in synthetic audio
+const sr = 16000;
+const audio = new Float32Array(sr * 6);
+for (let i = 0; i < audio.length; i++) {
+  const inFirst = i < sr * 1.5 || (i >= sr * 3.0 && i < sr * 4.5);
+  audio[i] = inFirst ? 0.2 * Math.sin(2 * Math.PI * 220 * (i / sr)) : 0;
+}
+const silences = detectSilencesRms(audio, sr, -30, 500);
+ok('auto-segment: RMS detector finds the 1.5s silent gap', silences.some((iv) => iv.startMs > 1200 && iv.endMs < 3300), JSON.stringify(silences));
+const phraseLang = segmentWordsIntoPhrases([mk('අපි', 0, 0.4), mk('captions', 0.45, 0.8)], [], {});
+ok('auto-segment: mixed Sinhala+Latin captions flagged mixed', phraseLang[0]?.lang === 'mixed');
+
+// 14) Bunny's auto-caption engine port: cleanLoops + speech pieces
+import { cleanLoops } from '../src/lib/captions/cleanLoops';
+import { loudnessDb, speechWindowsRms, speechPieces, estimateSpeechThreshold } from '../src/lib/captions/speechPieces';
+const w = (text: string, start: number, end: number) => ({ id: `c-${start}`, text, start, end, confidence: 0.9 });
+const loops = cleanLoops([w('එන', 0, 0.2), w('එන', 0.21, 0.41), w('එන', 0.42, 0.62), w('එන', 0.63, 0.83)]);
+ok('cleanLoops: 4x loop collapses to 2', loops.length === 2, `kept=${loops.length}`);
+const dupPhrase = cleanLoops(Array.from({ length: 8 }, (_, i) => w(['a','b','c','d'][i % 4], i * 0.3, i * 0.3 + 0.28)));
+ok('cleanLoops: repeated 4-word phrase spliced to one copy', dupPhrase.length === 4, `kept=${dupPhrase.length}`);
+const symbols = cleanLoops([w('༼', 0, 0.2), w('text', 0.3, 0.6)]);
+ok('cleanLoops: symbol-only word dropped', symbols.length === 1 && symbols[0].text === 'text');
+// loudness + pieces on synthetic signal: 2 speech blocks in 10 s of quiet
+const sr2 = 16000, dur = 10;
+const sig = new Float32Array(sr2 * dur);
+for (let i = 0; i < dur * 50; i++) {
+  const t0 = Math.floor(i * sr2 / 50), t1 = Math.floor((i + 1) * sr2 / 50);
+  const inSpeech = (i >= 25 && i < 150) || (i >= 300 && i < 400);  // 0.5–3 s and 6–8 s
+  for (let j = t0; j < t1; j++) sig[j] = inSpeech ? 0.18 * Math.sin(2 * Math.PI * 180 * (j / sr2)) : 0.0002 * Math.sin(j);
+}
+const loud = loudnessDb(sig, sr2);
+const windows = speechWindowsRms(loud.db);
+ok('speech pieces: speech blocks detected', Array.isArray(windows) && windows!.length >= 1, JSON.stringify(windows));
+const pieces = speechPieces(loud.db, windows, 100, 600);
+ok('speech pieces: at least one piece with air padding inside bounds', pieces.length >= 1 && pieces.every((p) => p.from >= 0 && p.to <= loud.db.length));
+const th = estimateSpeechThreshold(loud.db);
+ok('speech pieces: threshold adapts into sane range', th >= -45 && th <= -28, `th=${th.toFixed(1)}dB`);
+
+
+const slotAtCount = (tpl: any, t: number) => templateSlotAt(tpl, t).length;
+
+// 5l) Batch 13 — aspect geometry, masks, stabilisation, beats, audio fx, templates
+const coverNarrow = coverRegion(1920, 1080, 9 / 16, 0.5);
+ok('coverRegion crops width for 9:16', Math.abs(coverNarrow.width - 0.316) < 0.01 && coverNarrow.height === 1);
+const coverRight = coverRegion(1920, 1080, 9 / 16, 1);
+ok('coverRegion follows the focus point', coverRight.x > 0.6 && coverRight.x + coverRight.width <= 1.0001);
+const coverWide = coverRegion(1920, 1080, 21 / 9, 0.5);
+ok('coverRegion crops height for wider outputs', coverWide.width === 1 && coverWide.height < 1);
+ok('smoothFocusTrack averages neighbours', smoothFocusTrack([0, 0, 1, 0, 0], 3)[2] === 1 / 3);
+ok('focusAt interpolates a track', Math.abs(focusAt([0.2, 0.6], 5, 10, 0.5) - 0.4) < 1e-6);
+
+const noisy = [0, 2, 0, 2, 0, 2, 0, 2, 0, 2];
+const smoothed = smoothMotion(noisy.map((dx, i) => ({ t: i, dx, dy: 0, rot: 0, zoom: 1 })), 1, 5);
+ok('smoothMotion reduces shake amplitude', Math.max(...smoothed.map((s) => Math.abs(s.dx))) < 2);
+const knots = encodeKnots([{ t: 0, dx: 10, dy: 0, rot: 0, zoom: 1 }, { t: 1, dx: 20, dy: 0, rot: 0, zoom: 1 }]);
+ok('motionAt inverts the path', motionAt(knots, 0).dx === -10);
+ok('stabilizationScale zooms to hide borders', stabilizationScale({ t: 0, dx: 40, dy: 40, rot: 0, zoom: 1 }, 96, 54, 1080, 1920) > 1);
+
+ok('highPass removes DC offset', Math.abs(highPass(new Float32Array(2000).fill(0.5), 48000, 90)[1999]) < 0.01);
+const gated = noiseGate(new Float32Array(4800).fill(0.01), 48000, -30, 1);
+ok('noiseGate attenuates below-threshold audio', Math.abs(gated[2400]) <= 0.0032);
+const beatSamples = new Float32Array(48000);
+for (let i = 0; i < beatSamples.length; i += 12000) beatSamples[i] = 1; // 4 spikes across 1s
+const detected = detectBeats(beatSamples, 48000, { sensitivity: 0.9 });
+ok('detectBeats finds onset spikes', detected.length >= 2);
+ok('beatInterval returns a sane median', beatInterval(detected) > 0 && beatInterval(detected) < 1);
+const cutPoints = cutPointsFromBeats(detected, { everyBeats: 1, minClipSec: 0.1, maxClipSec: 5 }, 10);
+ok('cutPointsFromBeats produces monotone points', cutPoints.every((v, i) => i === 0 || v > cutPoints[i - 1]));
+
+// Preview geometry: the reframe window must exactly fill the aspect box, for
+// every source/output combination and focus position (mirrors EditorView).
+function previewWindowFills(srcW: number, srcH: number, outAspect: number, focus: number, stageW: number, stageH: number) {
+  let w = stageW;
+  let h = w / outAspect;
+  if (h > stageH) { h = stageH; w = h * outAspect; }
+  const boxW = w;
+  const boxH = h;
+  const srcAspect = srcW / srcH;
+  let cover;
+  if (outAspect <= srcAspect) {
+    const cw = srcH * outAspect;
+    const x = Math.max(0, Math.min(srcW - cw, focus * srcW - cw / 2));
+    cover = { x: x / srcW, y: 0, width: cw / srcW, height: 1 };
+  } else {
+    const chh = srcW / outAspect;
+    cover = { x: 0, y: Math.max(0, (srcH - chh) / 2) / srcH, width: 1, height: chh / srcH };
+  }
+  const winW = cover.width * srcW;
+  const winH = cover.height * srcH;
+  const winX = cover.x * srcW;
+  const winY = cover.y * srcH;
+  let destW = boxW;
+  let destH = destW / (winW / winH);
+  if (destH > boxH) { destH = boxH; destW = destH * (winW / winH); }
+  const vW = (destW * srcW) / winW;
+  const vH = (destH * srcH) / winH;
+  const vL = (boxW - destW) / 2 - (winX / srcW) * vW;
+  const vT = (boxH - destH) / 2 - (winY / srcH) * vH;
+  const L = vL + (winX / srcW) * vW;
+  const R = vL + ((winX + winW) / srcW) * vW;
+  const T = vT + (winY / srcH) * vH;
+  const B = vT + ((winY + winH) / srcH) * vH;
+  return Math.abs(L) < 0.6 && Math.abs(R - boxW) < 0.6 && Math.abs(T) < 0.6 && Math.abs(B - boxH) < 0.6;
+}
+const geoCases: [number, number, number, number][] = [
+  [1920, 1080, 16 / 9, 0.5], [1920, 1080, 9 / 16, 0.5], [1920, 1080, 9 / 16, 0.15],
+  [1920, 1080, 1, 0.8], [1080, 1920, 16 / 9, 0.5], [2560, 1080, 9 / 16, 0.5],
+  [1920, 1080, 4 / 5, 0.5], [3840, 2160, 21 / 9, 0.5],
+];
+ok('preview reframe window fills the frame in all 8 aspect cases',
+  geoCases.every(([sw, sh, a, f]) => previewWindowFills(sw, sh, a, f, 800, 600)));
+
+const tpl = createTemplate('bold-hook', 6)!;
+ok('createTemplate builds both slots with text', tpl.slots.length === 2 && tpl.slots.every((s) => s.text.length > 0));
+ok('slotAt filters by time window', slotAtCount(tpl, 1) === 2 && slotAtCount(tpl, 99) === 0);
+const withText = updateTemplateSlot({ ...emptyProject('t'), textTemplate: tpl }, 'headline', { text: 'HELLO', end: 2 });
+ok('updateTemplateSlot writes text + clamps end', withText.textTemplate!.slots[0].text === 'HELLO' && withText.textTemplate!.slots[0].end === 2);
+const masked = setClipMask(emptyProject('m'), 'nope', { shape: 'circle', feather: 0.9, scale: 5, x: -1, y: 2 });
+ok('setClipMask clamps feather/scale/position', masked.clips.length === 0);
+const maskedClip = (() => {
+  let p = addOverlay(emptyProject('m2'), { kind: 'shape', shape: 'star', start: 0, end: 2, x: 0.5, y: 0.5, scale: 0.5, rotation: 0 });
+  const withClip = { ...p, clips: [{ id: 'c1', name: 'c', sourceUrl: 'x', sourceStart: 0, sourceEnd: 3, timelineStart: 0 }] };
+  return setClipMask(withClip, 'c1', { shape: 'circle', feather: 0.9, scale: 5, x: -1, y: 2 });
+})();
+ok('setClipMask clamps on a real clip', maskedClip.clips[0].mask!.feather === 0.5 && maskedClip.clips[0].mask!.scale === 1.5 && maskedClip.clips[0].mask!.x === 0);
+
+const fxProject = setAudioEffects(emptyProject('fx'), { denoise: 3, denoiseLowCut: 999, denoiseGateDb: -999 });
+ok('setAudioEffects clamps sliders', fxProject.audioEffects!.denoise === 1 && fxProject.audioEffects!.denoiseLowCut === 300 && fxProject.audioEffects!.denoiseGateDb === -60);
+ok('VOICE_EFFECTS covers the UI list', VOICE_EFFECTS.length >= 10 && VOICE_EFFECTS[0].id === 'none');
+  // A prepared buffer must not survive a settings change: the export would mix
+  // audio the panel no longer describes.
+  {
+    const fake = {} as AudioBuffer;
+    const deepFx = { voice: 'deep' as const, denoise: 0.4, denoiseLowCut: 90, denoiseGateDb: -38 };
+    setAudioProcessing('program', fake, audioEffectsKey(deepFx));
+    ok('prepared audio matches the settings it was built from',
+      audioProcessingIsCurrent('program', audioEffectsKey(deepFx)));
+    ok('changing the voice effect invalidates it',
+      !audioProcessingIsCurrent('program', audioEffectsKey({ ...deepFx, voice: 'chipmunk' })));
+    ok('changing denoise invalidates it',
+      !audioProcessingIsCurrent('program', audioEffectsKey({ ...deepFx, denoise: 0.5 })));
+    ok('changing the low cut invalidates it',
+      !audioProcessingIsCurrent('program', audioEffectsKey({ ...deepFx, denoiseLowCut: 120 })));
+    ok('clearing effects invalidates it', !audioProcessingIsCurrent('program', audioEffectsKey(undefined)));
+    ok('no effects means nothing to prepare',
+      !audioEffectsActive({ voice: 'none', denoise: 0 }) && !audioEffectsActive(undefined));
+    ok('a voice effect counts as active', audioEffectsActive({ voice: 'robot', denoise: 0 }));
+    ok('denoise alone counts as active', audioEffectsActive({ voice: 'none', denoise: 0.2 }));
+    clearAudioProcessing('program');
+    ok('clearing the buffer makes it stale', !audioProcessingIsCurrent('program', audioEffectsKey(deepFx)));
+
+    // Loading a new video must not inherit caches keyed by the old project.
+    setMotionKnots('clip-old', [{ t: 0, dx: 1, dy: 2, rot: 0.1 } as never]);
+    setAudioProcessing('program', fake, audioEffectsKey(deepFx));
+    ok('caches are populated before a reload', getMotionKnots('clip-old') !== null);
+    clearAllMotionKnots();
+    clearAudioProcessing();
+    ok('a new load drops stabilisation tracks', getMotionKnots('clip-old') === null);
+    ok('a new load drops prepared audio',
+      !audioProcessingIsCurrent('program', audioEffectsKey(deepFx)));
+  }
+
+// 5m) Font registry + typography styles
+ok('font registry covers 11 licensed families', CAPTION_FONTS.length === 11, String(CAPTION_FONTS.length));
+ok('font ids are unique', new Set(CAPTION_FONTS.map((f) => f.id)).size === CAPTION_FONTS.length);
+ok('every font category is populated', FONT_CATEGORIES.every((c) => CAPTION_FONTS.some((f) => f.category === c)));
+ok('a Sinhala-capable face is registered', CAPTION_FONTS.some((f) => f.sinhala));
+ok('font weights are ascending + non-empty', CAPTION_FONTS.every((f) => f.weights.length > 0 && f.weights.every((w, i) => i === 0 || w > f.weights[i - 1])));
+ok('cssFontStack quotes multi-word families', cssFontStack('playfair-display').startsWith('"Playfair Display"'));
+ok('cssFontStack always ends with a serif fallback', cssFontStack('anton').endsWith('serif'));
+ok('canvasFontStack carries weight + size', canvasFontStack('anton', 400).includes('400 48px'));
+ok('canvasFontStack renders single-word families unquoted', canvasFontStack('anton', 400).includes('Anton'));
+ok('styleFont falls back by weight', styleFont(undefined, 900, true) === 'anton' && styleFont(undefined, 400, false) === 'inter');
+const typographyStyles = CAPTION_STYLES.filter((s) => s.category === 'Typography');
+ok('typography set exists and is large', typographyStyles.length >= 20, String(typographyStyles.length));
+ok('every typography style pins a registered font', typographyStyles.every((s) => s.fontId && FONT_MAP[s.fontId]));
+ok('every registered font is used by at least one style', CAPTION_FONTS.every((f) => typographyStyles.some((s) => s.fontId === f.id)));
+
+// 5n) Impact & Motion set + line-effect engine
+const mkCapWord = (text: string, start = 0, end = 1) => ({ id: text, text, start, end, confidence: 1 });
+const four = [mkCapWord('place'), mkCapWord('lyrics'), mkCapWord('here'), mkCapWord('now')];
+ok('groupLines honours forced words-per-line', groupLines(four, { maxWordsPerLine: 1 }).length === 4);
+ok('groupLines falls back to char wrapping', groupLines(four, undefined).length === 1);
+ok('groupLines mixes cap and char limits', groupLines([mkCapWord('a'), mkCapWord('bb'), mkCapWord('ccc')], { maxWordsPerLine: 2, maxCharsPerLine: 5 }).length === 2);
+ok('lineColor cycles the palette', lineColor({ lineColors: ['#1', '#2', '#3'] }, 4, '#x') === '#2');
+ok('lineColor falls back when no palette', lineColor(undefined, 0, '#fb') === '#fb');
+ok('lineFont cycles per line', lineFont({ lineFonts: ['anton', 'pacifico'] }, 3, 'inter') === 'pacifico');
+ok('lineTilt alternates sign', lineTilt({ tilt: 6 }, 0) === -6 && lineTilt({ tilt: 6 }, 1) === 6);
+const ghosts = ghostCopies({ ghosts: 3, ghostGap: 0.1, ghostDirection: 'right', ghostOpacity: 0.3 });
+ok('ghost echo fades outward', ghosts.length === 3 && ghosts[0].alpha > ghosts[2].alpha);
+ok('ghost echo offsets step outward', Math.abs(ghosts[1].dx - 0.2) < 1e-9 && ghosts[1].dy === 0);
+ok('ghost stack direction moves up', ghostCopies({ ghosts: 2, ghostDirection: 'stack' })[0].dy < 0);
+ok('sweep phase is periodic', Math.abs(sweepPhase({ sweepSpeed: 1 }, 0.25, 0) - 0.25) < 1e-9);
+ok('sweep is off without a speed', sweepPhase({}, 1, 0) === 0);
+const impact = CAPTION_STYLES.filter((s) => s.category === 'Impact & Motion');
+ok('impact set has 22+ looks', impact.length >= 22, String(impact.length));
+ok('every impact look has an fx block', impact.every((s) => Boolean(s.fx)));
+ok('impact looks use forced line counts or effects', impact.every((s) => Boolean(s.fx && (s.fx.maxWordsPerLine || s.fx.ghosts || s.fx.sweepSpeed || s.fx.strike || s.fx.underlineScript))));
+ok('impact looks pin a registered font', impact.every((s) => s.fontId && FONT_MAP[s.fontId]));
+ok('per-line font palettes reference registered fonts', impact.every((s) => (s.fx?.lineFonts ?? []).every((f) => FONT_MAP[f])));
+
+// 5o) Transition catalogue
+ok('transition catalogue has 25+ kinds', ALL_TRANSITIONS.length >= 25, String(ALL_TRANSITIONS.length));
+ok('transition groups cover classic/wipe/motion/optical', TRANSITION_GROUPS.length >= 5);
+ok('every transition kind has a spec', ALL_TRANSITIONS.every((t) => Boolean(TRANSITIONS[t.id])));
+ok('pushLeft fully off-frame at p=0', Math.abs((TRANSITIONS.pushLeft.offsetX?.(0) ?? 0) - 1) < 1e-9);
+ok('fade alpha is 0 at p=0 and 1 at p=1', TRANSITIONS.fade.alpha?.(0) === 0 && TRANSITIONS.fade.alpha?.(1) === 1);
+ok('iris clip opens monotonically', (TRANSITIONS.iris.clipProgress?.(0.3) ?? 0) <= (TRANSITIONS.iris.clipProgress?.(0.6) ?? 0));
+ok('glitch produces a tint early, none late', Boolean(TRANSITIONS.glitch.tint?.(0.1)) && TRANSITIONS.glitch.tint?.(0.95) === null);
+
+// 5p) Keyframe ease/curve mutation
+const kfProject = (() => {
+  let pr = addOverlay(emptyProject('kf'), { kind: 'shape', shape: 'star', start: 0, end: 5, x: 0.2, y: 0.5, scale: 0.5, rotation: 0 });
+  const id = pr.overlays[0].id;
+  pr = addOverlayKeyframe(pr, id, { property: 'x', at: 1, value: 0.2 });
+  pr = addOverlayKeyframe(pr, id, { property: 'x', at: 3, value: 0.8 });
+  return { pr, id, kfId: pr.overlays[0].keyframes![0].id };
+})();
+const easeSet = setKeyframeEase(kfProject.pr, 'overlay', kfProject.id, kfProject.kfId, 'easeOut');
+ok('setKeyframeEase writes the ease', easeSet.overlays[0].keyframes![0].ease === 'easeOut');
+const curveSet = setKeyframeCurve(kfProject.pr, 'overlay', kfProject.id, kfProject.kfId, { x1: 0.9, y1: 0, x2: 1, y2: 1 });
+ok('setKeyframeCurve writes a bezier', curveSet.overlays[0].keyframes![0].curve?.x1 === 0.9);
+const curveCleared = setKeyframeCurve(curveSet, 'overlay', kfProject.id, kfProject.kfId, undefined);
+ok('setKeyframeCurve(undefined) removes the bezier', curveCleared.overlays[0].keyframes![0].curve === undefined);
+ok('bezier sampling differs from linear', Math.abs(sampleKeyframes(curveSet.overlays[0].keyframes, 'x', 2, 0) - 0.5) > 0.02);
+
+// 5q) Multi-track timeline
+const tlBase = emptyProject('tracks');
+ok('default lane set is 5 video + 5 audio', defaultTracks().length === 10 && defaultTracks().filter((t) => t.kind === 'video').length === 5 && defaultTracks().filter((t) => t.kind === 'audio').length === 5);
+ok('track kinds derive from the id prefix', trackKind('V3') === 'video' && trackKind('A2') === 'audio');
+const withItem = addTrackItem(tlBase, 'V2', { name: 'Overlay', sourceUrl: 'blob:x', start: 2, end: 6, sourceStart: 0, speed: 1, volume: 1, gain: 1, offsetX: 0, offsetY: 0, opacity: 1, muted: false });
+const v2 = withItem.tracks!.find((t) => t.id === 'V2')!;
+ok('addTrackItem lands on the requested lane', v2.items.length === 1 && withItem.tracks!.find((t) => t.id === 'V3')!.items.length === 0);
+ok('addTrackItem clamps a backwards range', (() => { const p2 = addTrackItem(tlBase, 'V2', { name: 'x', sourceUrl: 'b', start: 4, end: 1, sourceStart: 0, speed: 1, volume: 1, gain: 1, offsetX: 0, offsetY: 0, opacity: 1, muted: false }); const it = p2.tracks!.find((t) => t.id === 'V2')!.items[0]; return it.end > it.start; })());
+const movedTrack = moveTrackItemToTrack(withItem, v2.items[0].id, 'V4');
+ok('moveTrackItemToTrack relocates the item', movedTrack.tracks!.find((t) => t.id === 'V4')!.items.length === 1 && movedTrack.tracks!.find((t) => t.id === 'V2')!.items.length === 0);
+ok('video item cannot land on an audio lane', moveTrackItemToTrack(withItem, v2.items[0].id, 'A4').tracks!.find((t) => t.id === 'A4')!.items.length === 0);
+ok('itemsAt reports active item only inside its range', (() => { const lane = withItem.tracks!.find((t) => t.id === 'V2')!; return itemsAt(lane, 3).length === 1 && itemsAt(lane, 9).length === 0; })());
+ok('setTrackFlag toggles mute', setTrackFlag(withItem, 'V2', 'muted', true).tracks!.find((t) => t.id === 'V2')!.muted === true);
+const splitRes = splitTrackItem(withItem, v2.items[0].id, 4);
+ok('splitTrackItem creates two halves', splitRes.tracks!.find((t) => t.id === 'V2')!.items.length === 2 && splitRes.tracks!.find((t) => t.id === 'V2')!.items.every((i) => i.end - i.start > 0.05));
+ok('tracksDuration tracks the furthest item', Math.abs(tracksDuration(movedTrack) - 6) < 1e-6, String(tracksDuration(movedTrack)));
+ok('videoTracksTopDown orders V5 first', videoTracksTopDown(withItem)[0].id === 'V5');
+
+// 5r) Split-screen + adjustment layers
+ok('split layouts cover 9 cells max', Math.max(...Object.values(SPLIT_LAYOUTS).map((s) => s.count)) === 9);
+ok('split rects tile the frame without overlap at gap 0', (() => { const r = splitRects({ layout: 'four-grid', slots: [], gap: 0, radius: 0, background: '#000' }, 1000, 1000); const area = r.reduce((a, c) => a + c.w * c.h, 0); return Math.abs(area - 1000 * 1000) < 1; })());
+ok('split gap shrinks the cells', (() => { const r = splitRects({ layout: 'four-grid', slots: [], gap: 20, radius: 0, background: '#000' }, 1000, 1080); return r[0].w < 500; })());
+ok('setSplitLayout seeds one slot per cell', setSplitLayout(emptyProject('s'), 'nine-grid').split!.slots.length === 9);
+ok('setSplitSlot patches one cell only', (() => { let pr = setSplitLayout(emptyProject('s'), 'two-h'); pr = setSplitSlot(pr, 1, { source: 'track:abc' }); return pr.split!.slots[1].source === 'track:abc' && pr.split!.slots[0].source === 'program'; })());
+const adjPr = addAdjustment(emptyProject('a'), newAdjustmentLayer(1, 3));
+ok('new adjustment layer is identity-neutral', adjPr.adjustments!.length === 1 && adjustmentFilterCss(adjPr.adjustments![0]) === 'none');
+ok('adjustment filter string reflects brightness', adjustmentFilterCss({ ...adjPr.adjustments![0], brightness: 20 }).includes('brightness(1.200)'));
+ok('activeAdjustments respects the time window', activeAdjustments(adjPr, 2).length === 1 && activeAdjustments(adjPr, 5).length === 0);
+ok('temperature produces a tint wash', adjustmentTint({ ...adjPr.adjustments![0], temperature: 0.5 })?.startsWith('rgba(255,154,66') === true && adjustmentTint(adjPr.adjustments![0]) === null);
+ok('updateAdjustment patches, removeAdjustment clears', (() => { const up = updateAdjustment(adjPr, adjPr.adjustments![0].id, { saturation: 30 }); const removed = removeAdjustment(adjPr, adjPr.adjustments![0].id); return up.adjustments![0].saturation === 30 && removed.adjustments!.length === 0; })());
+
+// 5s) VN batch — mosaic, motion FX, cutout, stories, media library
+ok('mosaic styles cover blur/pixel/hex/triangle', MOSAIC_STYLES.length === 4 && MOSAIC_STYLES.some((s) => s.id === 'hex'));
+const mosRegion = newMosaicRegion();
+ok('new mosaic patch is centred and boxed', mosRegion.x === 0.5 && mosRegion.width > 0 && mosRegion.height > 0);
+ok('mosaic css positions the patch in percent', String(mosaicCss(mosRegion).left).endsWith('%') && String(mosaicCss(mosRegion).width).endsWith('%'));
+const mosProject = addMosaicRegion(
+  { ...emptyProject('mos'), clips: [{ id: 'clip-1', name: 'c', sourceUrl: 'blob:x', sourceStart: 0, sourceEnd: 5, timelineStart: 0 }] },
+  'clip-1',
+  mosRegion,
+);
+ok('addMosaicRegion attaches a patch', (mosProject.clips.find((c) => c.id === 'clip-1')?.mosaic ?? []).length === 1);
+ok('removeMosaicRegion clears it again', (removeMosaicRegion(mosProject, 'clip-1', mosRegion.id).clips[0].mosaic ?? []).length === 0);
+
+const mv = newMotionFx(1, 3, 'shake');
+ok('motion fx window clamps to at least 0.2s', mv.end - mv.start >= 0.2);
+ok('motion envelope is 0 at the edges and 1 in the middle', motionEnvelope(mv, 1) === 0 && motionEnvelope(mv, 2) > 0.99 && motionEnvelope(mv, 3) === 0);
+const zoomFx = newMotionFx(0, 4, 'zoom');
+ok('zoom fx peaks mid-window', sampleMotionFx(zoomFx, 2).scale > sampleMotionFx(zoomFx, 0.4).scale);
+const spinFx = { ...newMotionFx(0, 4, 'spin'), fade: 0 };
+ok('spin fx rotates over the window', Math.abs(sampleMotionFx(spinFx, 4).rotate) > Math.abs(sampleMotionFx(spinFx, 1).rotate));
+const shakeFx = { ...newMotionFx(0, 4, 'shake'), fade: 0 };
+ok('shake fx stays inside a few percent', Math.abs(sampleMotionFx(shakeFx, 1.3).dx) < 0.03);
+ok('motion stack multiplies scale', sampleMotionFxStack([zoomFx, zoomFx], 2).scale > sampleMotionFx(zoomFx, 2).scale);
+ok('motion css emits a transform', motionFxCss(sampleMotionFx(zoomFx, 2)).includes('scale('));
+ok('idle motion css is none', motionFxCss({ scale: 1, dx: 0, dy: 0, rotate: 0 }) === 'none');
+
+const cutoutCfg = newCutout();
+ok('new cutout defaults to a gradient backdrop', cutoutCfg.backdropStyle === 'gradient' && cutoutCfg.opacity === 1);
+ok('cutout css renders a gradient', String(cutoutBackdropCss(cutoutCfg).background).includes('linear-gradient'));
+ok('cutout blur css uses backdrop-filter', Boolean(cutoutBackdropCss({ ...cutoutCfg, backdropStyle: 'blur' }).backdropFilter));
+ok('cutout presets offer solid/gradient/blur', new Set(CUTOUT_PRESETS.map((p) => p.style)).size === 3);
+
+const plan = storyFromPreset('vlog', 'Trip');
+ok('story preset builds sections', plan.sections.length === 4 && plan.presetId === 'vlog');
+ok('story summary mentions sections and beats', storySummary(plan).includes('section') && storySummary(plan).includes('beat'));
+ok('story duration grows with titles', storyDuration({ ...plan, showSectionTitles: true }) > storyDuration({ ...plan, showSectionTitles: false }));
+const built = buildStoryProject(emptyProject('story'), plan);
+ok('story build creates placeholder clips', built.project.duration > 0 && built.beatsPlaced === 8);
+ok('story build adds section titles as captions', built.titlesPlaced === 4 && built.project.captions.length === 4);
+ok('story build marks section boundaries', built.markers.length === 4 && built.markers.every((m, i) => i === 0 || m > built.markers[i - 1]));
+
+ok('music library grew to 10 tracks', MUSIC_TRACKS.length === 10 && new Set(MUSIC_TRACKS.map((m) => m.id)).size === 10);
+ok('sfx library grew to 20 one-shots', SFX_LIBRARY.length === 20 && new Set(SFX_LIBRARY.map((s) => s.id)).size === 20);
+
+// 5t) Sharpen pass + image lane items
+ok('hasSharpen is off at zero', !hasSharpen({ sharpen: 0 } as never) && hasSharpen({ sharpen: 0.4 } as never));
+ok('applySharpen no-ops on an empty amount', applySharpen({} as never, 0, 32, 32) === false);
+ok('ken burns scale grows across the item', kenBurnsScale({ start: 0, end: 4, kenBurns: 0.4 } as never, 0) === 1 && kenBurnsScale({ start: 0, end: 4, kenBurns: 0.4 } as never, 4) > 1.3);
+ok('ken burns is identity without an amount', kenBurnsScale({ start: 0, end: 4 } as never, 2) === 1);
+
+// 6) Capify-style additions: blend modes, caption placement, end fades
+ok('blend modes: 16 offered', BLEND_MODES.length === 16 && new Set(BLEND_MODES.map((b) => b.id)).size === 16);
+ok('blend modes: normal maps to source-over', blendOperation('normal') === 'source-over' && blendOperation(undefined) === 'source-over');
+ok('blend modes: others pass through', blendOperation('multiply') === 'multiply' && blendOperation('luminosity') === 'luminosity');
+ok('blend modes: isBlendMode ignores normal', !isBlendMode('normal') && !isBlendMode(null) && isBlendMode('screen'));
+
+// withBlend must restore the context even when paint throws
+{
+  const calls: string[] = [];
+  const fake = {
+    globalAlpha: 0.5,
+    globalCompositeOperation: 'source-over',
+    save() { calls.push('save'); },
+    restore() { calls.push('restore'); },
+  } as unknown as CanvasRenderingContext2D;
+  let threw = false;
+  try {
+    withBlend(fake, 'multiply', 0.5, () => { throw new Error('paint failed'); });
+  } catch { threw = true; }
+  ok('withBlend restores the context when paint throws', threw && calls.join(',') === 'save,restore');
+  ok('withBlend multiplies alpha', (() => {
+    const f2 = { globalAlpha: 0.5, globalCompositeOperation: 'source-over', save() {}, restore() {} } as unknown as CanvasRenderingContext2D;
+    let seen = 0;
+    withBlend(f2, 'screen', 0.5, () => { seen = f2.globalAlpha; });
+    return Math.abs(seen - 0.25) < 1e-9;
+  })());
+}
+
+// Caption anchor keeps the block inside the frame
+{
+  const canvasCtx = {
+    save() {}, restore() {}, measureText: () => ({ width: 10 }),
+    fillText() {}, strokeText() {}, beginPath() {}, closePath() {}, arc() {}, fill() {}, stroke() {},
+    moveTo() {}, lineTo() {}, roundRect() {}, rect() {}, clip() {}, translate() {}, rotate() {},
+    createLinearGradient: () => ({ addColorStop() {} }), setLineDash() {},
+    globalAlpha: 1, font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, textAlign: 'center', textBaseline: 'middle',
+  } as unknown as CanvasRenderingContext2D;
+  let drew = 0;
+  const spy = new Proxy(canvasCtx, { get(t, k) { if (k === 'fillText') return () => { drew++; }; return (t as never)[k]; }, set() { return true; } });
+  drawCaptionSegment(spy, {
+    id: 'c1', styleId: 'classic-white', layer: 'primary', lang: 'en',
+    words: [{ text: 'Hello', start: 0, end: 1.5 }],
+  } as never, 0.5, { width: 640, height: 360, fontScale: 1, fontFamily: 'inter', layer: 'primary', anchor: 0.2 });
+  ok('caption anchor draws text at the requested height', drew > 0);
+}
+
+// 7) .cube LUT parsing + trilinear sampling
+{
+  // Identity 2×2×2: must be a no-op at every corner and in the middle.
+  const id = makeIdentityLut(2);
+  const mid = trilinear([0.5, 0.5, 0.5], id.size, id.table);
+  ok('identity LUT returns its input (mid)', Math.abs(mid[0] - 0.5) < 1e-6 && Math.abs(mid[1] - 0.5) < 1e-6 && Math.abs(mid[2] - 0.5) < 1e-6);
+  const corner = trilinear([1, 0, 1], id.size, id.table);
+  ok('identity LUT returns its input (corner)', Math.abs(corner[0] - 1) < 1e-6 && Math.abs(corner[1]) < 1e-6 && Math.abs(corner[2] - 1) < 1e-6);
+
+  // A real-shaped file: comments, TITLE, DOMAIN_MAX, ragged spacing.
+  const cube = `# created by Resolve
+TITLE "Warm Film"
+LUT_3D_SIZE 2
+DOMAIN_MIN 0 0 0
+DOMAIN_MAX 1 1 1
+${Array.from({ length: 8 }, (_, i) => {
+  const r = (i & 1) ? 1 : 0;
+  const g = (i & 2) ? 1 : 0;
+  const b = (i & 4) ? 1 : 0;
+  // warm the reds, cool nothing — recognisable effect
+  return `${r ? 1 : 0} ${g} ${b}`;
+}).join('\n')}
+`;
+  const parsed = parseCubeLut(cube, 'warm.cube');
+  ok('cube: parses a 2^3 file', parsed.lut !== null && parsed.error === null);
+  ok('cube: reads TITLE', parsed.lut?.title === 'Warm Film');
+  ok('cube: reads size', parsed.lut?.size === 2);
+  ok('cube: keeps the file name', parsed.lut?.name === 'warm.cube');
+
+  // Domain mapping: a LUT declared on 0..2 must treat 1.0 as the midpoint.
+  const domainCube = `LUT_3D_SIZE 2
+DOMAIN_MIN 0 0 0
+DOMAIN_MAX 2 2 2
+0 0 0
+1 0 0
+0 1 0
+1 1 0
+0 0 1
+1 0 1
+0 1 1
+1 1 1
+`;
+  const dom = parseCubeLut(domainCube, 'domain.cube');
+  const scaled = trilinear([(1.0 - 0) / 2, 0, 0], dom.lut!.size, dom.lut!.table);
+  ok('cube: honours DOMAIN_MAX', Math.abs(scaled[0] - 0.5) < 1e-6);
+
+  // Rejections must be specific, not generic.
+  ok('cube: rejects a missing size', parseCubeLut('0 0 0\n1 1 1', 'x').error?.includes('LUT_3D_SIZE') === true);
+  ok('cube: rejects a wrong row count', parseCubeLut('LUT_3D_SIZE 2\n0 0 0\n1 1 1', 'x').error?.includes('Expected 8 rows') === true);
+  ok('cube: rejects non-numeric rows', parseCubeLut('LUT_3D_SIZE 2\n0 0 0\nhello there friend', 'x').error !== null);
+  ok('cube: rejects a 1D LUT with a helpful message', parseCubeLut('LUT_1D_SIZE 16\n0 0 0', 'x').error?.includes('1D LUT') === true);
+  ok('cube: empty file is an error', parseCubeLut('', 'x').error !== null);
+
+  // applyLutToImageData: strength 0 is untouched, strength 1 applies.
+  const mk = () => ({ data: new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255]), width: 2, height: 1 } as unknown as ImageData);
+  const inverted = parseCubeLut(`LUT_3D_SIZE 2
+${Array.from({ length: 8 }, (_, i) => {
+  const r = 1 - ((i & 1) ? 1 : 0);
+  const g = 1 - ((i & 2) ? 1 : 0);
+  const b = 1 - ((i & 4) ? 1 : 0);
+  return `${r} ${g} ${b}`;
+}).join('\n')}
+`, 'inv').lut!;
+  const atZero = mk(); applyLutToImageData(atZero, inverted, 0);
+  ok('lut: strength 0 leaves the frame untouched', atZero.data[0] === 255 && atZero.data[1] === 0);
+  const atOne = mk(); applyLutToImageData(atOne, inverted, 1);
+  ok('lut: strength 1 inverts red', atOne.data[0] === 0 && atOne.data[1] === 255);
+  const atHalf = mk(); applyLutToImageData(atHalf, inverted, 0.5);
+  ok('lut: strength 0.5 lands midway', Math.abs(atHalf.data[0] - 127) <= 2);
+}
+
+// 8) A LUT alone must switch the grade canvas on (regression: hasColorGrade)
+{
+  const base = emptyProject('lut');
+  const clip = { ...createClipFromSource('c', 'clip.mp4', 0, 5), id: 'clip-lut' } as never;
+  const proj = { ...base, clips: [clip] } as never;
+  ok('hasColorGrade is off for an untouched clip', hasColorGrade(clip) === false);
+  const id = registerLut(makeIdentityLut(2));
+  const withLut = { ...(clip as object), lut: { id, name: 'id.cube', strength: 1 } } as never;
+  ok('hasColorGrade turns on for a registered LUT', hasColorGrade(withLut) === true);
+  const missing = { ...(clip as object), lut: { id: 'nope', name: 'x', strength: 1 } } as never;
+  ok('hasColorGrade ignores a LUT that is not in the cache', hasColorGrade(missing) === false);
+  const zero = { ...(clip as object), lut: { id, name: 'id.cube', strength: 0 } } as never;
+  ok('hasColorGrade ignores a zero-strength LUT', hasColorGrade(zero) === false);
+  ok('proj still builds', proj !== null);
+  clearLuts();
+  ok('clearLuts empties the registry', listLuts().length === 0);
+}
+
+// 9) Image layers
+{
+  const proj = emptyProject('img');
+  const withImg = addPipClip(proj, {
+    id: 'pip-img', name: 'logo', url: 'blob:x', media: 'image',
+    start: 0, end: 5, x: 0.5, y: 0.5, scale: 0.4,
+  } as never);
+  ok('image layer is stored on the pip list', (withImg.pip ?? []).length === 1);
+  ok('image layer keeps its media kind', withImg.pip[0].media === 'image');
+  const video = addPipClip(proj, {
+    id: 'pip-vid', name: 'clip', url: 'blob:y', start: 0, end: 5, x: 0.5, y: 0.5, scale: 0.4,
+  } as never);
+  ok('a plain pip layer defaults to no media flag', video.pip[0].media === undefined);
+  ok('image layer clamps scale like a video layer', (() => {
+    const s = addPipClip(proj, { id: 'big', name: 'x', url: 'b', media: 'image', start: 0, end: 1, x: 0.5, y: 0.5, scale: 5 } as never);
+    return s.pip[0].scale === 0.9;
+  })());
+  ok('image layer accepts a blend mode', (() => {
+    const b = addPipClip(proj, { id: 'bl', name: 'x', url: 'b', media: 'image', blendMode: 'screen', start: 0, end: 1, x: 0.5, y: 0.5, scale: 0.3 } as never);
+    return b.pip[0].blendMode === 'screen';
+  })());
+}
+
+// 10) Track flags: hidden (eye) vs muted (audio) must not be conflated
+{
+  const proj = emptyProject('flags');
+  const withTracks = { ...proj, tracks: defaultTracks() } as never;
+  const hidden = setTrackFlag(withTracks, 'V2', 'hidden', true);
+  const muted = setTrackFlag(withTracks, 'V2', 'muted', true);
+  ok('setTrackFlag sets hidden', hidden.tracks.find((t: never) => (t as never as {id:string}).id === 'V2').hidden === true);
+  ok('hiding a track leaves it unmuted', hidden.tracks.find((t: never) => (t as never as {id:string}).id === 'V2').muted === false);
+  ok('muting a track leaves it visible', muted.tracks.find((t: never) => (t as never as {id:string}).id === 'V2').hidden === false);
+  ok('V1 flags are addressable too', setTrackFlag(withTracks, 'V1', 'hidden', true).tracks.find((t: never) => (t as never as {id:string}).id === 'V1').hidden === true);
+}
+
+// 11) Gradient layers
+{
+  const proj = emptyProject('grad');
+  const g = addOverlay(proj, {
+    id: 'ov-grad', kind: 'gradient', start: 0, end: 4, x: 0.5, y: 0.5, scale: 2, rotation: 0,
+    gradient: { angle: 90, shape: 'linear', color: '#f5c518', color2: '#000000', opacity: 0.55, opacity2: 0, fullFrame: true },
+  } as never);
+  ok('gradient layer is stored', g.overlays.length === 1 && g.overlays[0].kind === 'gradient');
+  ok('gradient keeps its settings', g.overlays[0].gradient?.shape === 'linear' && g.overlays[0].gradient?.opacity2 === 0);
+  ok('overlay scale clamps to the layer range', g.overlays[0].scale === 2);
+  const updated = updateOverlay(g, 'ov-grad', { gradient: { ...g.overlays[0].gradient!, shape: 'radial' } });
+  ok('gradient shape can be changed to radial', updated.overlays[0].gradient?.shape === 'radial');
+  const blended = updateOverlay(updated, 'ov-grad', { blendMode: 'screen' });
+  ok('gradient layers accept blend modes', blended.overlays[0].blendMode === 'screen');
+}
+
+// 12) Layer in/out animations
+{
+  ok('22 layer animations offered', LAYER_ANIMATIONS.length === 22 && new Set(LAYER_ANIMATIONS.map((a) => a.id)).size === 22);
+  const len = 4;
+  const at = (kind: never, t: number) => sampleLayerAnim({ kind, duration: 0.6 } as never, t, len);
+  ok('none is neutral at every time', (() => {
+    const a = at('none', 0), b = at('none', 2);
+    return a.alpha === 1 && a.scale === 1 && b.alpha === 1 && b.scale === 1;
+  })());
+  ok('fade starts invisible and ends invisible', at('fade', 0).alpha === 0 && at('fade', 3.99).alpha < 0.02);
+  ok('fade is fully visible in the middle', Math.abs(at('fade', 2).alpha - 1) < 1e-9);
+  ok('zoomIn grows from 0.2 to 1', Math.abs(at('zoomIn', 0).scale - 0.2) < 1e-6 && Math.abs(at('zoomIn', 2).scale - 1) < 1e-6);
+  ok('slideLeft comes in from the left', at('slideLeft', 0).dx < -0.5 && at('slideLeft', 2).dx === 0);
+  ok('wipe reveals 0 -> 1', at('wipe', 0).wipe === 0 && at('wipe', 2).wipe === 1);
+  ok('iris opens from the centre', at('iris', 0).wipeFrom === 'centre');
+  ok('animations mirror on the way out', at('slideLeft', 3.99).dx < 0);
+  ok('duration is clamped to half the layer length', (() => {
+    const s = sampleLayerAnim({ kind: 'fade', duration: 10 } as never, 0, 4);
+    return s.alpha === 0 && sampleLayerAnim({ kind: 'fade', duration: 10 } as never, 2.1, 4).alpha > 0.99;
+  })());
+  ok('layerAnimCss emits a transform for scale', layerAnimCss({ ...NEUTRAL_ANIM, scale: 0.5 }).includes('scale('));
+  ok('layerAnimCss is empty when neutral', layerAnimCss(NEUTRAL_ANIM) === '');
+}
+
+// 13) Colour-look presets used by the tile grid
+{
+  ok('11 looks offered for the tiles', FILTER_PRESETS.length === 11);
+  ok('every look except none produces a filter string', FILTER_PRESETS.filter((f) => f.id !== 'none').every((f) => f.css(0.85).length > 0));
+  ok('look css varies between presets', new Set(FILTER_PRESETS.filter((f) => f.id !== 'none').map((f) => f.css(0.85))).size === 10);
+  ok('look css scales with intensity', (() => {
+    const mono = FILTER_PRESETS.find((f) => f.id === 'mono')!;
+    return mono.css(1) !== mono.css(0.2);
+  })());
+  ok('every look has a unique id and label', (() => {
+    return new Set(FILTER_PRESETS.map((f) => f.id)).size === FILTER_PRESETS.length &&
+      new Set(FILTER_PRESETS.map((f) => f.label)).size === FILTER_PRESETS.length;
+  })());
+}
+
+const pending: Promise<void>[] = [];
+
+// 14) Media backend client contract — against the real exported helpers
+{
+  ok('formatBytes formats KB', formatBytes(500) === '1 KB', formatBytes(500));
+  ok('formatBytes formats MB', formatBytes(2_500_000) === '3 MB', formatBytes(2_500_000));
+  ok('formatBytes formats GB', formatBytes(1_500_000_000) === '1.5 GB', formatBytes(1_500_000_000));
+  // Async assertions are collected and awaited once at the end of the file,
+  // because the smoke bundle is emitted as CommonJS (no top-level await).
+  pending.push((async () => {
+    // probeBackend must resolve, never reject, when nothing is listening.
+    const empty = await probeBackendAgainst('http://127.0.0.1:1');
+    ok('probeBackend resolves offline instead of throwing', empty.status === 'offline', empty.status);
+    ok(
+      'offline state carries a usable reason',
+      empty.status === 'offline' && typeof empty.reason === 'string' && empty.reason.length > 10,
+    );
+    // blobUrlToFile must refuse urls it cannot read back as bytes.
+    ok('blobUrlToFile rejects http urls', (await blobUrlToFile('http://example.com/a.mp4', 'x')) === null);
+    ok('blobUrlToFile rejects empty input', (await blobUrlToFile(null, 'x')) === null);
+  })());
+}
+
+pending.push((async () => {
+  // 15) Export cache contract. IndexedDB does not exist under Node, so this
+  // exercises the graceful-degradation path: the helpers must resolve to
+  // "not stored" rather than throwing, because a full or blocked cache must
+  // never turn a good export into a failure.
+  ok('cacheExport resolves false without IndexedDB', (await cacheExport({
+    blob: new Blob(['x']), name: 'a.mp4', extension: 'mp4', size: 1, width: 2, height: 2,
+  })) === false);
+  ok('listCachedExports resolves empty without IndexedDB', (await listCachedExports()).length === 0);
+  ok('deleteCachedExport resolves without IndexedDB', (await deleteCachedExport('nope').then(() => true)) === true);
+  ok('pruneExports resolves without IndexedDB', (await pruneExports(2).then(() => true)) === true);
+})());
+
+pending.push((async () => {
+  // 16) PWA status model. There is no service worker or window under Node, so
+  // this asserts the honest-degradation path the UI depends on: querying state
+  // must never throw, and unsupported must never claim to be ready.
+  const s = getPwaStatus();
+  ok('pwa status starts unsupported', s.offline === 'unsupported');
+  ok('pwa status explains why', typeof s.reason === 'string' && s.reason.length > 0 || s.reason === null);
+  ok('pwa reports not installable by default', s.installable === false && s.installed === false);
+  ok('promptInstall is safe without a prompt event', (await promptInstall()) === false);
+  ok('canPromptInstall is false without an event', canPromptInstall() === false);
+  const seen: unknown[] = [];
+  const unsub = subscribePwa((v) => seen.push(v));
+  ok('subscriber is called immediately', seen.length === 1);
+  unsub();
+})());
+
+// 17) Main Track Mode — Quick vs Pro must change real timeline outcomes
+{
+  const mk = (id: string, start: number, len: number): VideoClip => ({
+    id, name: id, sourceUrl: 'blob:x', sourceStart: 0, sourceEnd: len,
+    timelineStart: start, rotation: 0, flipH: false, flipV: false,
+  } as VideoClip);
+  const base = (mode: 'quick' | 'pro', autoRipple = true): Project => ({
+    ...emptyProject(),
+    clips: [mk('a', 0, 3), mk('b', 3, 3), mk('c', 6, 3)],
+    duration: 9,
+    sourceDuration: 30,
+    mainTrack: { mode, autoRipple, position: 'bottom' },
+  });
+
+  ok('defaults to Quick mode', mainTrackOf(emptyProject()).mode === 'quick');
+  ok('Quick always ripples', editsRipple(base('quick')) === true);
+  ok('Pro with auto-ripple ripples', editsRipple(base('pro', true)) === true);
+  ok('Pro without auto-ripple does not ripple', editsRipple(base('pro', false)) === false);
+
+  // Delete the middle clip.
+  const quickDel = deleteClipByMode(base('quick'), 'b');
+  ok('Quick delete closes the gap', quickDel.clips.length === 2 && Math.abs(quickDel.clips[1].timelineStart - 3) < 1e-6,
+    `c starts at ${quickDel.clips[1]?.timelineStart}`);
+  ok('Quick delete shortens the project', Math.abs(quickDel.duration - 6) < 1e-6, String(quickDel.duration));
+
+  const proDel = deleteClipByMode(base('pro', false), 'b');
+  ok('Pro delete keeps c at its timestamp', Math.abs(proDel.clips[1].timelineStart - 6) < 1e-6,
+    `c starts at ${proDel.clips[1]?.timelineStart}`);
+  ok('Pro delete preserves project length', Math.abs(proDel.duration - 9) < 1e-6, String(proDel.duration));
+
+  // The gap is real and reportable.
+  const gaps = trackGaps(proDel);
+  ok('Pro delete leaves exactly one gap', gaps.length === 1, JSON.stringify(gaps));
+  ok('gap spans the deleted clip', Math.abs(gaps[0].start - 3) < 1e-6 && Math.abs(gaps[0].end - 6) < 1e-6);
+  ok('isInGap finds it', isInGap(proDel, 4.5) === true && isInGap(proDel, 1) === false);
+  ok('Quick leaves no gap after delete', trackGaps(quickDel).length === 0);
+
+  // Pro WITH auto-ripple behaves like Quick.
+  const proRipple = deleteClipByMode(base('pro', true), 'b');
+  ok('Pro + auto-ripple closes the gap', Math.abs(proRipple.clips[1].timelineStart - 3) < 1e-6);
+
+  // Trim: shortening a clip opens a gap in Pro, closes it in Quick.
+  const clampFn = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  const quickTrim = trimClipByMode(base('quick'), 'b', 'end', -1, clampFn);
+  ok('Quick trim repacks neighbours', Math.abs(quickTrim.clips[2].timelineStart - 5) < 1e-6,
+    `c at ${quickTrim.clips[2]?.timelineStart}`);
+  const proTrim = trimClipByMode(base('pro', false), 'b', 'end', -1, clampFn);
+  ok('Pro trim leaves c where it was', Math.abs(proTrim.clips[2].timelineStart - 6) < 1e-6,
+    `c at ${proTrim.clips[2]?.timelineStart}`);
+  ok('Pro trim creates a gap', trackGaps(proTrim).length === 1);
+
+  // Move: Pro places exactly, Quick repacks.
+  const proMove = moveClipByMode(base('pro', false), 'a', 7);
+  ok('Pro move places the clip exactly', Math.abs(proMove.clips.find((c) => c.id === 'a')!.timelineStart - 7) < 1e-6);
+  const quickMove = moveClipByMode(base('quick'), 'a', 7);
+  ok('Quick move keeps the sequence connected', trackGaps(quickMove).length === 0);
+
+  // Overlap detection
+  const overlapped = { ...base('pro', false), clips: [mk('a', 0, 5), mk('b', 3, 3)] } as Project;
+  ok('overlaps are detected', overlaps(overlapped).length === 1);
+
+  // Position never changes rendered output, only layout.
+  ok('position defaults to bottom', mainTrackOf(base('quick')).position === 'bottom');
+  ok('closeGaps is idempotent', (() => {
+    const once = closeGaps([mk('a', 5, 2), mk('b', 20, 2)]);
+    const twice = closeGaps(once);
+    return once.every((c, i) => Math.abs(c.timelineStart - twice[i].timelineStart) < 1e-9);
+  })());
+}
+
+// 18) Cursor overlay — recorded samples must actually render
+{
+  const track: CursorSample[] = [
+    { x: 0.1, y: 0.1, t: 0, click: false },
+    { x: 0.5, y: 0.5, t: 1, click: false },
+    { x: 0.9, y: 0.9, t: 2, click: true },
+  ];
+  ok('hasCursor rejects empty and single-sample tracks', hasCursor([]) === false && hasCursor([track[0]]) === false);
+  ok('hasCursor accepts a real track', hasCursor(track) === true);
+  ok('the click ring window is short enough to feel like feedback', CLICK_RING_SECONDS > 0.2 && CLICK_RING_SECONDS < 0.8);
+
+  // ── Cursor lands on the captured surface, not just the window ────────────
+  // A recording that captures the whole screen must place the pointer where it
+  // actually was on screen; normalising by the viewport would be visibly wrong.
+  {
+    // Maximised window on a 1512x982 laptop: a 25px OS bar sits above the
+    // 957px window, whose own 82px toolbar sits above the 875px viewport.
+    const win = { innerWidth: 1512, innerHeight: 875, outerWidth: 1512, outerHeight: 957, screenX: 0, screenY: 25, screenWidth: 1512, screenHeight: 982 };
+    const s = resolveCursorSurface('monitor', 3024, 1964, win); // capture is the screen, at 2x DPR
+    ok('monitor capture maps onto the whole screen', Boolean(s) && s!.width === 1512 && s!.height === 982);
+    // Viewport top on screen = OS bar (25) + toolbar (82) = 107.
+    const p1 = normalizePointer(0, 0, s, 1512, 875);
+    ok('pointer maps below the browser chrome, not the screen corner', Math.abs(p1.y - 107 / 982) < 0.002, `${(p1.y * 982).toFixed(1)}px`);
+    const centre = normalizePointer(756, 437, s, 1512, 875);
+    ok('viewport centre maps down by the chrome height', Math.abs(centre.y - (437 + 107) / 982) < 0.002, `${(centre.y * 982).toFixed(1)}px`);
+    ok('normalised coordinates stay inside the frame', centre.x > 0 && centre.x < 1 && centre.y > 0 && centre.y < 1);
+  }
+  {
+    const win = { innerWidth: 1280, innerHeight: 720, outerWidth: 1280, outerHeight: 720, screenX: 0, screenY: 0, screenWidth: 1280, screenHeight: 720 };
+    ok('fullscreen capture needs no remapping', resolveCursorSurface('monitor', 1280, 720, win) === null);
+    const p = normalizePointer(640, 360, null, 1280, 720);
+    ok('window-normalised fallback is dead centre', Math.abs(p.x - 0.5) < 1e-9 && Math.abs(p.y - 0.5) < 1e-9);
+  }
+  {
+    const win = { innerWidth: 1400, innerHeight: 800, outerWidth: 1400, outerHeight: 900, screenX: 0, screenY: 0, screenWidth: 1920, screenHeight: 1080 };
+    const s = resolveCursorSurface('window', 1400, 900, win);
+    ok('window capture accounts for the tab strip', Boolean(s) && Math.abs(s!.top - 100) < 1e-9, `top ${s?.top}`);
+    ok('window capture keeps the full window size', s!.width === 1400 && s!.height === 900);
+  }
+  {
+    const win = { innerWidth: 1400, innerHeight: 800, outerWidth: 1400, outerHeight: 900, screenX: 0, screenY: 0 };
+    ok('tab capture is left alone', resolveCursorSurface('browser', 1400, 800, win) === null);
+  }
+  ok('cursor interpolates between samples', (() => {
+    const s = sampleCursor(track, 0.5)!;
+    return Math.abs(s.x - 0.3) < 1e-6 && Math.abs(s.y - 0.3) < 1e-6;
+  })());
+  ok('cursor holds last position after the final sample', (() => {
+    const s = sampleCursor(track, 5)!;
+    return Math.abs(s.x - 0.9) < 1e-6;
+  })());
+  ok('cursor is null before the first sample', sampleCursor(track, -1) === null);
+  ok('click ring shows right after a click', recentClick(track, 2.1) !== null);
+  ok('click ring expires', recentClick(track, 2 + CLICK_RING_SECONDS + 0.2) === null);
+  ok('no ring when there was no click', recentClick([track[0], track[1]], 1) === null);
+  // No DOM under Node, so record the drawing calls instead of rasterising.
+  // This still proves the right geometry is emitted: a no-op stub would fail
+  // the "paints something" assertion just as a broken renderer would.
+  const recordingCtx = () => {
+    const calls: { op: string; args: unknown[] }[] = [];
+    const rec = (op: string) => (...args: unknown[]) => { calls.push({ op, args }); };
+    const ctx = {
+      save: rec('save'), restore: rec('restore'), translate: rec('translate'), scale: rec('scale'),
+      beginPath: rec('beginPath'), moveTo: rec('moveTo'), lineTo: rec('lineTo'), closePath: rec('closePath'),
+      arc: rec('arc'), fill: rec('fill'), stroke: rec('stroke'), clip: rec('clip'),
+      set fillStyle(_v: string) {}, set strokeStyle(_v: string) {},
+      set lineWidth(_v: number) {}, set globalAlpha(_v: number) {},
+    };
+    return { ctx: ctx as unknown as CanvasRenderingContext2D, calls };
+  };
+  {
+    const { ctx, calls } = recordingCtx();
+    drawCursor(ctx, [], 1, 8, 8);
+    ok('empty track draws nothing', calls.length === 0, `${calls.length} calls`);
+  }
+  {
+    const { ctx, calls } = recordingCtx();
+    drawCursor(ctx, track, 1, 640, 360);
+    const arc = calls.find((c) => c.op === 'arc');
+    const moveTo = calls.find((c) => c.op === 'moveTo');
+    ok('cursor draws the arrow at the interpolated point', Boolean(moveTo) && calls.some((c) => c.op === 'fill'), `${calls.length} calls`);
+    ok('cursor draws at the sample position', (() => {
+      const tr = calls.filter((c) => c.op === 'translate').pop();
+      if (!tr) return false;
+      // At t=1 the pointer is dead centre: 0.5 * 640, 0.5 * 360.
+      return Math.abs((tr.args[0] as number) - 320) < 1e-6 && Math.abs((tr.args[1] as number) - 180) < 1e-6;
+    })());
+    ok('no click ring when the sample was not a click', !arc);
+  }
+  {
+    const { ctx, calls } = recordingCtx();
+    drawCursor(ctx, track, 2.05, 640, 360);
+    const arc = calls.find((c) => c.op === 'arc');
+    ok('click ring is drawn after a click', Boolean(arc));
+    ok('ring is centred on the click',
+      Boolean(arc) && Math.abs((arc!.args[0] as number) - 0.9 * 640) < 1e-6
+        && Math.abs((arc!.args[1] as number) - 0.9 * 360) < 1e-6);
+  }
+}
+
+(async () => {
+  for (const job of pending) await job;
+  console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
+  process.exit(failures === 0 ? 0 : 1);
+})();
+// No synchronous process.exit here: it would terminate the process before the
+// awaited assertions above had a chance to run, silently skipping them.

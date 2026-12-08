@@ -17,9 +17,11 @@ import type {
   StudioStep,
 } from '../types';
 import { emptyProject, splitClipAt, deleteClipRipple, trimClip, repackClips, projectDuration, clipDuration } from '../lib/timeline/project';
+import { deleteClipByMode, trimClipByMode, moveClipByMode } from '../lib/timeline/mainTrack';
 import { buildSurpriseEdit } from '../lib/timeline/surprise';
 import { generateAutoZooms, generateClickZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { uid } from '../lib/captions/srt';
+import { clearAllMotionKnots, clearAudioProcessing } from '../lib/audio/runtime';
 
 export interface Toast {
   id: string;
@@ -50,10 +52,6 @@ const defaultSettings: AppSettings = {
   webcam: true,
   hfToken: '',
   whisperModel: 'SinhaSpeech/whisper-small-sinhala-run12-best',
-  translateModel: 'Xenova/nllb-200-distilled-600M',
-  autoCaptureFrames: true,
-  autoZoom: true,
-  highlightWords: true,
 };
 
 const defaultExport: ExportSettings = {
@@ -65,14 +63,17 @@ const defaultExport: ExportSettings = {
   blurBackground: true,
   burnCaptions: true,
   secondaryLayer: true,
-  audioBitrate: 192,
   includeSfx: true,
   music: 'none' as const,
   musicGain: 0.3,
   background: 'blur' as const,
+  backgroundColor: '#1e293b',
   videoPadding: 0.05,
   cornerRadius: 0.032,
   shadow: 0.5,
+  aspect: '16:9' as const,
+  motionBlur: 0,
+  sharpen: 0,
 };
 
 const initialState: StudioState = {
@@ -137,6 +138,12 @@ function reducer(state: StudioState, action: Action): StudioState {
         assets: { frames: action.frames ?? [] },
         cursorTrack: action.cursorTrack,
       };
+      // Runtime caches are keyed by clip id and by "program": ids from the
+      // previous recording would otherwise leak into this one. In particular a
+      // prepared audio buffer from the last video would be mixed into the next
+      // export.
+      clearAllMotionKnots();
+      clearAudioProcessing();
       return {
         ...state,
         project,
@@ -263,9 +270,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [mutateProject, toast],
   );
 
-  const deleteClip = useCallback((id: string) => mutateProject((p) => deleteClipRipple(p, id)), [mutateProject]);
+  // Routed through the main-track mode so Quick closes gaps and Pro honours
+  // absolute timestamps. Both behaviours are real edits, not a UI toggle.
+  const deleteClip = useCallback((id: string) => mutateProject((p) => deleteClipByMode(p, id)), [mutateProject]);
   const trimClipAction = useCallback(
-    (id: string, edge: 'start' | 'end', deltaSec: number) => mutateProject((p) => trimClip(p, id, edge, deltaSec)),
+    (id: string, edge: 'start' | 'end', deltaSec: number) =>
+      mutateProject((p) =>
+        trimClipByMode(p, id, edge, deltaSec, (v, lo, hi) => Math.min(hi, Math.max(lo, v))),
+      ),
     [mutateProject],
   );
   const selectClip = useCallback((id: string | null) => dispatch({ type: 'selectClip', id }), []);

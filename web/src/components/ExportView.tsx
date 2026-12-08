@@ -14,9 +14,18 @@ import {
   Type,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
-import { exportVideo, exportSrt, exportFmAbhayaSrt, type ExportProgress } from '../lib/export/exporter';
+import { ASPECTS } from '../lib/frame/aspect';
+import { exportVideo, exportSrt, exportFmAbhayaSrt, exportVtt, exportTxt, type ExportProgress } from '../lib/export/exporter';
+import {
+  cacheExport,
+  listCachedExports,
+  deleteCachedExport,
+  pruneExports,
+  type CachedExport,
+} from '../lib/export/cache';
 import type { ExportSettings } from '../types';
 import { MUSIC_TRACKS, renderMusicTrack } from '../lib/audio/music';
+import { GEMINI_VOICES } from '../lib/audio/tts';
 import { getSharedAudioContext } from '../lib/audio/sfx';
 
 const RESOLUTIONS: { id: ExportSettings['resolution']; label: string; detail: string }[] = [
@@ -40,6 +49,7 @@ const COMPOSITION_BACKGROUNDS: { id: ExportSettings['background']; label: string
   { id: 'studio', label: 'Studio', css: 'radial-gradient(circle at 50% 40%, #2b2b33, #0b0b10)' },
   { id: 'light', label: 'Paper', css: 'linear-gradient(180deg,#f5f3ee,#d9d5cb)' },
   { id: 'black', label: 'Black', css: '#050507' },
+  { id: 'custom', label: 'Custom', css: '#1e293b' },
 ];
 
 export default function ExportView() {
@@ -50,9 +60,15 @@ export default function ExportView() {
   const [progress, setProgress] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [result, setResult] = useState<{ url: string; name: string; size: number; extension: string; resolution: string } | null>(null);
+  // Whether the finished export also exists in IndexedDB for re-download.
+  const [cached, setCached] = useState<boolean | null>(null);
+  const [saved, setSaved] = useState<CachedExport[]>([]);
+  const [downloadNote, setDownloadNote] = useState<string | null>(null);
   const cancelRef = useRef({ cancelled: false });
   const [musicPreview, setMusicPreview] = useState(false);
   const [musicRendering, setMusicRendering] = useState(false);
+  const [speakerLabels, setSpeakerLabels] = useState(true);
+  const hasSpeakers = project.captions.some((s) => s.speaker);
   const musicNodeRef = useRef<{ src: AudioBufferSourceNode; gain: GainNode } | null>(null);
 
   useEffect(() => () => {
@@ -91,6 +107,11 @@ export default function ExportView() {
     }
   };
 
+  // Load the durable copies so a reloaded tab can still download an old export.
+  useEffect(() => {
+    void listCachedExports().then(setSaved);
+  }, [phase]);
+
   if (!project.sourceUrl) {
     return (
       <div className="main-area" style={{ alignItems: 'center', justifyContent: 'center' }}>
@@ -103,6 +124,25 @@ export default function ExportView() {
       </div>
     );
   }
+
+  /**
+   * Start a download and watch it. A blob URL download gives no completion
+   * signal, so we surface the risk instead of pretending: if the file is not in
+   * the cache and the tab closes mid-download, the export is gone.
+   */
+  const downloadExport = () => {
+    if (!result) return;
+    setDownloadNote(
+      cached === false
+        ? 'Starting download. This build could not be cached, so keep this tab open until it finishes.'
+        : 'Starting download. A copy is saved here, so you can download it again if the connection drops.',
+    );
+  };
+
+  const removeSaved = async (id: string) => {
+    await deleteCachedExport(id);
+    setSaved(await listCachedExports());
+  };
 
   const runExport = async () => {
     cancelRef.current = { cancelled: false };
@@ -121,6 +161,23 @@ export default function ExportView() {
       const size = res.blob.size;
       const name = `${project.name.replace(/\s+/g, '-').toLowerCase() || 'framecast-export'}-${res.resolution.height}p.${res.extension}`;
       setResult({ url: res.url, name, size, extension: res.extension, resolution: `${res.resolution.width}×${res.resolution.height}` });
+      // Keep a durable copy so a dropped download or a closed tab does not mean
+      // re-rendering the whole timeline. Best-effort: never fails the export.
+      void cacheExport({
+        blob: res.blob,
+        name,
+        extension: res.extension,
+        size,
+        width: res.resolution.width,
+        height: res.resolution.height,
+      }).then(async (stored) => {
+        if (stored) {
+          setCached(true);
+          await pruneExports(6);
+        } else {
+          setCached(false);
+        }
+      });
       setPhase('done');
       toast('success', `Export finished — ${formatBytes(size)} ${res.extension.toUpperCase()}`);
     } catch (e: any) {
@@ -151,6 +208,21 @@ export default function ExportView() {
           removal, text-behind-person and FM-Abhaya-compatible typography — straight from your browser.
         </p>
 
+        <div className="h2" style={{ margin: '16px 0 8px' }}>Aspect ratio</div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+          {ASPECTS.map((a) => (
+            <button
+              key={a.id}
+              className={`res-card ${exportSettings.aspect === a.id ? 'active' : ''}`}
+              style={{ flex: '1 1 92px', minWidth: 92 }}
+              onClick={() => setExportSettings({ aspect: a.id })}
+              title={a.note}
+            >
+              <strong>{a.label}</strong>
+              <small>{a.note}</small>
+            </button>
+          ))}
+        </div>
         <div className="h2" style={{ margin: '16px 0 8px' }}>Resolution</div>
         <div className="res-grid">
           {RESOLUTIONS.map((r) => (
@@ -165,6 +237,20 @@ export default function ExportView() {
             4K export renders on a 3840×2160 canvas — heavy on low-power machines; expect longer render times.
           </p>
         )}
+
+        <div style={{ marginTop: 12 }}>
+          <div className="h2" style={{ marginBottom: 8 }}>Motion blur</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 44px', gap: 10, alignItems: 'center', maxWidth: 320 }}>
+            <input
+              type="range" min={0} max={1} step={0.05}
+              value={exportSettings.motionBlur ?? 0}
+              aria-label="Motion blur"
+              onChange={(e) => setExportSettings({ motionBlur: Number(e.target.value) })}
+            />
+            <span className="dim" style={{ fontSize: 10.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Math.round((exportSettings.motionBlur ?? 0) * 100)}%</span>
+          </div>
+          <p className="faint" style={{ fontSize: 10, marginTop: 4 }}>Shutter-style smear on fast motion. 0 is off; 40–60% reads like a natural camera.</p>
+        </div>
 
         <div style={{ display: 'flex', gap: 12, marginTop: 16, flexWrap: 'wrap' }}>
           <div style={{ flex: 1, minWidth: 150 }}>
@@ -278,7 +364,7 @@ export default function ExportView() {
               <button
                 key={bg.id}
                 className={`comp-swatch ${exportSettings.background === bg.id ? 'active' : ''}`}
-                style={{ background: bg.css }}
+                style={{ background: bg.id === 'custom' ? exportSettings.backgroundColor : bg.css }}
                 onClick={() => setExportSettings({ background: bg.id })}
                 title={bg.label}
                 aria-label={`Backdrop ${bg.label}`}
@@ -286,11 +372,24 @@ export default function ExportView() {
                 <span>{bg.label}</span>
               </button>
             ))}
+            {exportSettings.background === 'custom' && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, alignSelf: 'center', fontSize: 11 }} className="dim">
+                <input
+                  type="color"
+                  value={exportSettings.backgroundColor}
+                  onChange={(e) => setExportSettings({ backgroundColor: e.target.value })}
+                  aria-label="Backdrop colour"
+                  style={{ width: 40, height: 28, padding: 0, border: '1px solid var(--border-strong)', borderRadius: 6, background: 'transparent', cursor: 'pointer' }}
+                />
+                <span style={{ fontVariantNumeric: 'tabular-nums' }}>{exportSettings.backgroundColor}</span>
+              </label>
+            )}
           </div>
           {([
             { key: 'videoPadding', label: 'Padding', max: 0.18, fmt: (v: number) => `${Math.round(v * 100)}%` },
             { key: 'cornerRadius', label: 'Corners', max: 0.09, fmt: (v: number) => `${Math.round(v * 100)}%` },
             { key: 'shadow', label: 'Shadow', max: 1, fmt: (v: number) => `${Math.round(v * 100)}%` },
+            { key: 'sharpen', label: 'Detail', max: 1, fmt: (v: number) => `${Math.round(v * 100)}%` },
           ] as const).map((row) => (
             <label key={row.key} style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 9, fontSize: 11 }} className="dim">
               <span style={{ width: 58 }}>{row.label}</span>
@@ -303,7 +402,7 @@ export default function ExportView() {
                 onChange={(e) => setExportSettings({ [row.key]: Number(e.target.value) } as Partial<ExportSettings>)}
                 style={{ flex: 1 }}
               />
-              <span style={{ fontVariantNumeric: 'tabular-nums', width: 38, textAlign: 'right' }}>{row.fmt(exportSettings[row.key])}</span>
+              <span style={{ fontVariantNumeric: 'tabular-nums', width: 38, textAlign: 'right' }}>{row.fmt((exportSettings[row.key] as number | undefined) ?? 0)}</span>
             </label>
           ))}
         </div>
@@ -334,16 +433,53 @@ export default function ExportView() {
                 <strong>Export ready — {result.resolution} · {formatBytes(result.size)} · {result.extension.toUpperCase()}</strong>
               </div>
               <video src={result.url} controls style={{ width: '100%', borderRadius: 8, background: '#000' }} />
+              {hasSpeakers && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 11 }} className="dim">
+                  <input type="checkbox" checked={speakerLabels} onChange={(e) => setSpeakerLabels(e.target.checked)} aria-label="Include speaker labels" />
+                  Prefix subtitles with “Speaker 1 / Speaker 2” (from offline diarisation)
+                </label>
+              )}
+              {downloadNote && (
+                <p className="faint" style={{ fontSize: 9.5, marginTop: 8, lineHeight: 1.5 }} data-testid="download-note">
+                  {downloadNote}
+                </p>
+              )}
               <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-                <a className="btn btn-gold" href={result.url} download={result.name} style={{ flex: 1, justifyContent: 'center' }}>
+                <a className="btn btn-gold" href={result.url} download={result.name} onClick={downloadExport} style={{ flex: 1, justifyContent: 'center' }}>
                   <FileVideo size={16} /> Download {result.extension.toUpperCase()}
                 </a>
-                <button className="btn" onClick={() => exportSrt(project, 'primary')} title="Unicode .srt subtitles">
+                <button className="btn" onClick={() => exportSrt(project, 'primary', speakerLabels)} title="Unicode .srt subtitles">
                   <FileDown size={16} /> SRT
                 </button>
-                <button className="btn btn-ghost" onClick={() => exportFmAbhayaSrt(project, 'primary')} title="Legacy FM-Abhaya encoded .srt — for CapCut/Premiere setups with the FM Abhaya font installed">
+                <button className="btn btn-ghost" onClick={() => exportFmAbhayaSrt(project, 'primary', speakerLabels)} title="Legacy FM-Abhaya encoded .srt — for CapCut/Premiere setups with the FM Abhaya font installed">
                   <FileDown size={16} /> FM-Abhaya
                 </button>
+                <button className="btn btn-ghost" onClick={() => exportVtt(project, 'primary', speakerLabels)} title="WebVTT subtitles">
+                  <FileDown size={16} /> VTT
+                </button>
+                <button className="btn btn-ghost" onClick={() => exportTxt(project, speakerLabels)} title="Plain-text transcript">
+                  <FileDown size={16} /> TXT
+                </button>
+              </div>
+              {cached === false && (
+                <p className="faint" style={{ fontSize: 9.5, marginTop: 8, lineHeight: 1.5 }}>
+                  Browser storage is full or blocked, so this export exists only in this tab. Download it
+                  before closing.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Durable copies survive a reload, so a dropped download is recoverable. */}
+          {saved.length > 0 && (
+            <div className="panel" style={{ marginTop: 12, padding: 12 }} data-testid="saved-exports">
+              <div className="h2" style={{ fontSize: 11, marginBottom: 8 }}>
+                Saved on this device
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {saved.map((row) => (
+                  <SavedExportRow key={row.id} row={row} onRemove={() => void removeSaved(row.id)} />
+                ))}
               </div>
             </div>
           )}
@@ -360,12 +496,17 @@ export default function ExportView() {
           <div><span>Zoom keyframes</span><span>{project.zooms.length}</span></div>
           <div><span>Transitions</span><span>{project.transitions.length}</span></div>
           <div><span>Sound effects</span><span>{project.sfx.length}</span></div>
+          <div><span>AI voiceover</span><span>{project.voiceover ? `${GEMINI_VOICES.find((v) => v.id === project.voiceover?.voice)?.id ?? project.voiceover.voice} @ ${project.voiceover.at.toFixed(1)}s · ${project.voiceover.duration.toFixed(1)}s (mixed in)` : 'none'}</span></div>
+          <div><span>Imported audio</span><span>{project.audioClip ? `${project.audioClip.name} @ ${project.audioClip.at.toFixed(1)}s · ${Math.round(project.audioClip.gain * 100)}% gain (mixed in)` : 'none'}</span></div>
           <div><span>Frames captured</span><span>{project.assets.frames.length}</span></div>
+          <div><span>AI effects</span><span style={{ textAlign: 'right' }}>{[exportSettings.greenScreen && 'green screen', exportSettings.textBehindPerson && 'text-behind-person', exportSettings.blurBackground && 'blur bg', exportSettings.burnCaptions && 'burned captions'].filter(Boolean).join(' · ') || 'none'}</span></div>
+          <div><span>Person segmentation</span><span style={{ textAlign: 'right' }}>bundled offline (MediaPipe)</span></div>
         </div>
 
         <div className="panel" style={{ marginTop: 14, padding: 12, background: 'var(--panel-2)' }}>
           <div className="h2" style={{ fontSize: 10, marginBottom: 8 }}><Info size={11} style={{ verticalAlign: -1 }} /> Good to know</div>
           <ul style={{ fontSize: 11, color: 'var(--text-dim)', lineHeight: 1.6, paddingLeft: 16 }}>
+            <li>AI person effects (blur / text-behind-person / green screen) run on the bundled offline MediaPipe selfie segmentation model — nothing leaves your machine. Tune the ASR model and Gemini key on <button className="linkish" onClick={() => setStep('models')} style={{ background: 'none', border: 'none', color: 'var(--gold)', cursor: 'pointer', font: 'inherit', padding: 0, textDecoration: 'underline' }}>AI Models</button>.</li>
             <li>MP4 (H.264) is selected automatically in Chrome &amp; Safari; Firefox/others fall back to WebM VP9.</li>
             <li>Abhaya Libre is the open, metric-compatible twin of FM Abhaya used for Sinhala caption rendering. If you have FM Abhaya installed, it will be used via your system font.</li>
             <li>SRT export writes standard SubRip — import into Premiere, DaVinci, CapCut or YouTube.</li>
@@ -397,6 +538,38 @@ function ExportToggle({ icon, label, hint, on, onToggle }: { icon: JSX.Element; 
         </div>
       </div>
       <button className="switch" data-on={on} onClick={onToggle} aria-pressed={on} aria-label={`Toggle ${label}`} />
+    </div>
+  );
+}
+
+/**
+ * One row in the saved-exports list. Builds its blob URL on demand and revokes
+ * it when unmounted, so a list of large videos does not leak object URLs.
+ */
+function SavedExportRow({ row, onRemove }: { row: CachedExport; onRemove: () => void }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const u = URL.createObjectURL(row.blob);
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [row.blob]);
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 10.5 }}>
+      <FileVideo size={13} style={{ flexShrink: 0, opacity: 0.7 }} />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.name}</div>
+        <div className="faint" style={{ fontSize: 9 }}>
+          {row.width}×{row.height} · {formatBytes(row.size)} · {new Date(row.createdAt).toLocaleString()}
+        </div>
+      </div>
+      {url && (
+        <a className="btn btn-sm" href={url} download={row.name} style={{ textDecoration: 'none', fontSize: 10 }}>
+          Download
+        </a>
+      )}
+      <button className="btn btn-sm btn-ghost" onClick={onRemove} aria-label={`Remove ${row.name}`} style={{ padding: '2px 6px' }}>
+        ×
+      </button>
     </div>
   );
 }

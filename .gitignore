@@ -144,3 +144,6 @@ tmp_handoff.md
 
 # Optional offline copy of MediaPipe wasm (npm run copy:mediapipe)
 web/public/mediapipe/wasm/
+
+# Local media backend scratch + model weights
+web/.media-data/

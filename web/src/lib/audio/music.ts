@@ -1,8 +1,18 @@
-// Procedural background-music generator — three Capify-class backing tracks,
+// Procedural background-music generator — three backing tracks in the style listeners expect,
 // rendered offline into an AudioBuffer so they mix identically in preview and export.
 // No audio assets needed; everything is synthesized deterministically (seeded patterns).
 
-export type MusicTrackId = 'colombo-nights' | 'tropical-drift' | 'rising-waves';
+export type MusicTrackId =
+  | 'colombo-nights'
+  | 'tropical-drift'
+  | 'rising-waves'
+  | 'monsoon-lofi'
+  | 'kandy-drift'
+  | 'neon-market'
+  | 'dawn-piano'
+  | 'bass-court'
+  | 'night-drive'
+  | 'soft-focus';
 
 export interface MusicTrackInfo {
   id: MusicTrackId;
@@ -15,6 +25,13 @@ export const MUSIC_TRACKS: MusicTrackInfo[] = [
   { id: 'colombo-nights', name: 'Colombo Nights (lo-fi)', bpm: 78, tags: ['chill', 'lofi', 'warm'] },
   { id: 'tropical-drift', name: 'Tropical Drift (island)', bpm: 92, tags: ['reggae', 'summer', 'laid-back'] },
   { id: 'rising-waves', name: 'Rising Waves (EDM)', bpm: 124, tags: ['energy', 'build', 'bright'] },
+  { id: 'monsoon-lofi', name: 'Monsoon Lo-fi (rain)', bpm: 72, tags: ['rain', 'study', 'calm'] },
+  { id: 'kandy-drift', name: 'Kandy Drift (chillhop)', bpm: 86, tags: ['chill', 'hip-hop', 'warm'] },
+  { id: 'neon-market', name: 'Neon Market (synthwave)', bpm: 100, tags: ['retro', 'night', 'drive'] },
+  { id: 'dawn-piano', name: 'Dawn Piano (cinematic)', bpm: 66, tags: ['cinematic', 'piano', 'emotional'] },
+  { id: 'bass-court', name: 'Bass Court (trap)', bpm: 140, tags: ['trap', 'hype', 'beats'] },
+  { id: 'night-drive', name: 'Night Drive (house)', bpm: 118, tags: ['house', 'groove', 'night'] },
+  { id: 'soft-focus', name: 'Soft Focus (ambient)', bpm: 60, tags: ['ambient', 'minimal', 'background'] },
 ];
 
 const mtof = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
@@ -214,7 +231,78 @@ const HOOKS: Record<MusicTrackId, { chords: number[][]; bassRoots: number[]; hoo
       [12.0, 64, 1.25],
     ],
   },
+  'monsoon-lofi': {
+    chords: [
+      [50, 53, 57, 60], // Dm7
+      [46, 50, 53, 57], // Bbmaj7
+      [48, 52, 55, 58], // Cm7
+      [43, 46, 50, 53], // Gm7
+    ],
+    bassRoots: [38, 34, 36, 31],
+    hook: [[0.0, 62, 1.2], [2.5, 65, 0.8], [4.0, 69, 1.6], [8.0, 67, 0.9], [10.0, 65, 1.4]],
+  },
+  'kandy-drift': {
+    chords: [
+      [53, 57, 60, 64], // Fmaj7
+      [55, 59, 62, 66], // G6
+      [57, 60, 64, 67], // Am7
+      [60, 64, 67, 71], // Cmaj7
+    ],
+    bassRoots: [41, 43, 45, 36],
+    hook: [[0.5, 72, 0.6], [1.5, 74, 0.4], [2.5, 76, 0.9], [5.0, 72, 1.1], [7.0, 69, 0.8], [9.0, 71, 0.6]],
+  },
+  'neon-market': {
+    chords: [
+      [57, 60, 64], // Am
+      [60, 64, 67], // C
+      [62, 65, 69], // Dm
+      [55, 59, 62], // G
+    ],
+    bassRoots: [33, 36, 38, 31],
+    hook: [[0.0, 81, 0.25], [0.5, 79, 0.25], [1.0, 76, 0.5], [2.0, 74, 0.25], [3.0, 72, 0.75], [6.0, 76, 0.5]],
+  },
+  'dawn-piano': {
+    chords: [
+      [53, 57, 60], // F
+      [55, 59, 62], // G
+      [57, 60, 64], // Am
+      [48, 52, 55], // C
+    ],
+    bassRoots: [29, 31, 33, 24],
+    hook: [[0.0, 77, 1.4], [2.0, 76, 0.9], [3.0, 72, 2.0], [8.0, 74, 1.6], [10.0, 72, 2.2]],
+  },
+  'bass-court': {
+    chords: [
+      [45, 48, 52], // Am
+      [41, 45, 48], // F
+      [43, 46, 50], // G
+      [40, 43, 47], // E
+    ],
+    bassRoots: [21, 17, 19, 16],
+    hook: [[0.0, 69, 0.25], [0.5, 69, 0.25], [1.0, 72, 0.5], [2.0, 76, 0.5], [3.0, 74, 0.75]],
+  },
+  'night-drive': {
+    chords: [
+      [50, 53, 57], // Dm
+      [46, 50, 53], // Bb
+      [48, 52, 55], // C
+      [45, 48, 52], // Am
+    ],
+    bassRoots: [26, 22, 24, 21],
+    hook: [[0.0, 74, 0.5], [1.0, 77, 0.5], [2.0, 81, 0.75], [4.5, 79, 0.5], [6.0, 77, 1.0]],
+  },
+  'soft-focus': {
+    chords: [
+      [48, 55, 60], // C
+      [46, 53, 58], // Bb
+      [45, 52, 57], // Am
+      [41, 48, 53], // F
+    ],
+    bassRoots: [24, 22, 21, 17],
+    hook: [[0.0, 72, 2.0], [4.0, 76, 1.8], [8.0, 74, 2.4], [12.0, 72, 2.0]],
+  },
 };
+
 
 function renderTrackInto(
   ctx: OfflineAudioContext,
@@ -266,7 +354,7 @@ function renderTrackInto(
       epChord(ctx, dest, t + beat * 0.5, chord, beat * 0.62, 0.16); // upstroke skank
       if (beatInBar === 0) subBass(ctx, dest, t, root, beat * 1.4, 0.4);
       if (beatInBar === 2) subBass(ctx, dest, t + beat * 0.5, root, beat * 0.9, 0.32);
-    } else {
+    } else if (track.id === 'rising-waves') {
       // rising-waves — four on the floor, offbeat open hat, saw pad per bar, sub eighths
       kick(ctx, dest, t, 0.95);
       hat(ctx, dest, t + beat / 2, beatInBar === 3, 0.26);
@@ -276,6 +364,33 @@ function renderTrackInto(
       }
       subBass(ctx, dest, t, root, beat * 0.52, 0.46);
       subBass(ctx, dest, t + beat / 2, root, beat * 0.32, 0.3);
+    } else if (track.id === 'monsoon-lofi' || track.id === 'kandy-drift' || track.id === 'soft-focus') {
+      // Chill grooves: lazy kick, rim on 3, brushed hats, lush chord per bar
+      if (beatInBar === 0 || beatInBar === 2) kick(ctx, dest, t, 0.6);
+      if (beatInBar === 1 || beatInBar === 3) snare(ctx, dest, t, 0.18);
+      hat(ctx, dest, t, false, 0.12);
+      hat(ctx, dest, t + beat / 2, false, 0.08);
+      if (beatInBar === 0) epChord(ctx, dest, t, chord, beat * 3.4, track.id === 'soft-focus' ? 0.1 : 0.15);
+      if (beatInBar === 0) subBass(ctx, dest, t, root, beat * 2.2, 0.28);
+    } else if (track.id === 'neon-market' || track.id === 'night-drive') {
+      // Retro / house: four on the floor, clap on 2 & 4, synth stab on the offbeat
+      kick(ctx, dest, t, 0.85);
+      if (beatInBar === 1 || beatInBar === 3) snare(ctx, dest, t, 0.2);
+      hat(ctx, dest, t + beat / 2, true, 0.2);
+      if (beatInBar % 2 === 1) supersaw(ctx, dest, t, chord.map((m) => m + 12), beat * 0.42, 0.06);
+      subBass(ctx, dest, t + beat / 2, root, beat * 0.42, 0.34);
+    } else if (track.id === 'bass-court') {
+      // Trap: sparse kick, rolling hats, heavy sub
+      if (beatInBar === 0) kick(ctx, dest, t, 0.95);
+      if (beatInBar === 2) kick(ctx, dest, t + beat * 0.75, 0.6);
+      hat(ctx, dest, t, false, 0.2);
+      hat(ctx, dest, t + beat / 3, false, 0.12);
+      hat(ctx, dest, t + (beat * 2) / 3, false, 0.12);
+      if (beatInBar === 0) subBass(ctx, dest, t, root, beat * 3.6, 0.4);
+    } else if (track.id === 'dawn-piano') {
+      // Cinematic piano: sparse chords, soft sub, no drums
+      if (beatInBar === 0) epChord(ctx, dest, t, chord.map((m) => m + 12), beat * 3.8, 0.12);
+      if (beatInBar === 0) subBass(ctx, dest, t, root, beat * 3.4, 0.22);
     }
 
     // Hook melody, entered every 2 bars for breathing room
