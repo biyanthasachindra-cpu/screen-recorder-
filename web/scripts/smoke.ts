@@ -20,6 +20,7 @@ import { LAYER_ANIMATIONS, sampleLayerAnim, layerAnimCss, NEUTRAL_ANIM } from '.
 import { formatBytes, probeBackendAgainst } from '../src/lib/media/backend';
 import { blobUrlToFile } from '../src/lib/media/toFile';
 import { cacheExport, listCachedExports, deleteCachedExport, pruneExports } from '../src/lib/export/cache';
+import { getPwaStatus, subscribePwa, promptInstall, canPromptInstall } from '../src/lib/pwa/register';
 import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
 import { sampleKeyframes, upsertKeyframe, removeKeyframe, hasPropertyKeyframes } from '../src/lib/timeline/keyframes';
 import { addPipClip, updatePipClip, removePipClip, addOverlayKeyframe, removeOverlayKeyframe } from '../src/lib/timeline/project';
@@ -1049,6 +1050,22 @@ pending.push((async () => {
   ok('listCachedExports resolves empty without IndexedDB', (await listCachedExports()).length === 0);
   ok('deleteCachedExport resolves without IndexedDB', (await deleteCachedExport('nope').then(() => true)) === true);
   ok('pruneExports resolves without IndexedDB', (await pruneExports(2).then(() => true)) === true);
+})());
+
+pending.push((async () => {
+  // 16) PWA status model. There is no service worker or window under Node, so
+  // this asserts the honest-degradation path the UI depends on: querying state
+  // must never throw, and unsupported must never claim to be ready.
+  const s = getPwaStatus();
+  ok('pwa status starts unsupported', s.offline === 'unsupported');
+  ok('pwa status explains why', typeof s.reason === 'string' && s.reason.length > 0 || s.reason === null);
+  ok('pwa reports not installable by default', s.installable === false && s.installed === false);
+  ok('promptInstall is safe without a prompt event', (await promptInstall()) === false);
+  ok('canPromptInstall is false without an event', canPromptInstall() === false);
+  const seen: unknown[] = [];
+  const unsub = subscribePwa((v) => seen.push(v));
+  ok('subscriber is called immediately', seen.length === 1);
+  unsub();
 })());
 
 (async () => {

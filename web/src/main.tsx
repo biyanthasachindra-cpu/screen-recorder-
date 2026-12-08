@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { StudioProvider } from './state/store';
+import { initPwa } from './lib/pwa/register';
 import '@fontsource/anton/400.css';
 import '@fontsource/bebas-neue/400.css';
 import '@fontsource/archivo-black/400.css';
@@ -31,3 +32,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     </StudioProvider>
   </React.StrictMode>,
 );
+
+// Register the service worker outside React: it has no render output and must
+// start before the first paint if we want the very first visit cached.
+void initPwa();

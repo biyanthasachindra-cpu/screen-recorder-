@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 4173",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node scripts/build-sw-manifest.mjs",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
     "smoke": "esbuild scripts/smoke.ts --bundle --platform=node --format=cjs --outfile=node_modules/.cache/smoke.cjs && node node_modules/.cache/smoke.cjs",
     "copy:mediapipe": "node scripts/copy-mediapipe.mjs",

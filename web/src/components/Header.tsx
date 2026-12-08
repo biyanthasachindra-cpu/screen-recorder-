@@ -12,6 +12,9 @@ import {
 } from 'lucide-react';
 import type { StudioStep } from '../types';
 import { useStudio } from '../state/store';
+import { useEffect, useState } from 'react';
+import { Download, WifiOff, CloudDownload } from 'lucide-react';
+import { subscribePwa, promptInstall, canPromptInstall, type PwaStatus } from '../lib/pwa/register';
 
 const STEPS: { id: StudioStep; label: string; icon: JSX.Element; num: number }[] = [
   { id: 'record', label: 'Record', icon: <Monitor size={14} />, num: 1 },
@@ -71,6 +74,8 @@ export default function Header() {
         <button className="icon-toggle" onClick={redo} disabled={!future.length || !!busy} title="Redo (Ctrl/Cmd+Shift+Z)" aria-label="Redo">
           <Redo2 size={17} />
         </button>
+        <InstallControl />
+
         <button
           className="surprise-top-btn"
           onClick={() => surpriseMe(false)}
@@ -83,4 +88,61 @@ export default function Header() {
       </div>
     </header>
   );
+}
+
+/**
+ * Install / offline indicator.
+ *
+ * Only rendered when there is something true to say: either the browser is
+ * offering an install prompt, or offline caching failed. A "works offline"
+ * badge that appears before the worker has activated would be a lie, so the
+ * ready state is shown quietly as a title on the installed case only.
+ */
+function InstallControl() {
+  const [pwa, setPwa] = useState<PwaStatus | null>(null);
+  useEffect(() => subscribePwa(setPwa), []);
+
+  if (!pwa) return null;
+
+  if (pwa.installable && !pwa.installed) {
+    return (
+      <button
+        className="btn btn-sm"
+        style={{ marginRight: 6 }}
+        onClick={() => void promptInstall()}
+        title="Install FrameCast as an app — it then runs offline"
+        data-testid="pwa-install"
+      >
+        <Download size={13} /> Install
+      </button>
+    );
+  }
+
+  if (pwa.offline === 'failed') {
+    return (
+      <span
+        className="dim"
+        style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10.5, marginRight: 8 }}
+        title={pwa.reason ?? 'Offline caching is unavailable'}
+        data-testid="pwa-offline-failed"
+      >
+        <CloudDownload size={13} /> not cached
+      </span>
+    );
+  }
+
+  if (pwa.installed) {
+    return (
+      <span
+        className="dim"
+        style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10.5, marginRight: 8 }}
+        title={pwa.offline === 'ready' ? 'Installed — available offline' : 'Installed'}
+        data-testid="pwa-installed"
+      >
+        {pwa.offline === 'ready' ? <CloudDownload size={13} /> : <WifiOff size={13} />}
+      </span>
+    );
+  }
+
+  return null;
 }
