@@ -21,6 +21,7 @@ import { formatBytes, probeBackendAgainst } from '../src/lib/media/backend';
 import { blobUrlToFile } from '../src/lib/media/toFile';
 import { cacheExport, listCachedExports, deleteCachedExport, pruneExports } from '../src/lib/export/cache';
 import { setAudioProcessing, audioProcessingIsCurrent, clearAudioProcessing } from '../src/lib/audio/runtime';
+import { setMotionKnots, getMotionKnots, clearAllMotionKnots } from '../src/lib/audio/runtime';
 import { getPwaStatus, subscribePwa, promptInstall, canPromptInstall } from '../src/lib/pwa/register';
 import { mainTrackOf, editsRipple, deleteClipByMode, trimClipByMode, moveClipByMode, trackGaps, isInGap, overlaps, closeGaps } from '../src/lib/timeline/mainTrack';
 import { emptyProject } from '../src/lib/timeline/project';
@@ -673,6 +674,16 @@ ok('VOICE_EFFECTS covers the UI list', VOICE_EFFECTS.length >= 10 && VOICE_EFFEC
     ok('denoise alone counts as active', audioEffectsActive({ voice: 'none', denoise: 0.2 }));
     clearAudioProcessing('program');
     ok('clearing the buffer makes it stale', !audioProcessingIsCurrent('program', audioEffectsKey(deepFx)));
+
+    // Loading a new video must not inherit caches keyed by the old project.
+    setMotionKnots('clip-old', [{ t: 0, dx: 1, dy: 2, rot: 0.1 } as never]);
+    setAudioProcessing('program', fake, audioEffectsKey(deepFx));
+    ok('caches are populated before a reload', getMotionKnots('clip-old') !== null);
+    clearAllMotionKnots();
+    clearAudioProcessing();
+    ok('a new load drops stabilisation tracks', getMotionKnots('clip-old') === null);
+    ok('a new load drops prepared audio',
+      !audioProcessingIsCurrent('program', audioEffectsKey(deepFx)));
   }
 
 // 5m) Font registry + typography styles

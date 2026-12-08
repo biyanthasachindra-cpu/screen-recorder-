@@ -22,6 +22,11 @@ export function clearMotionKnots(clipId: string): void {
   motionCache.delete(clipId);
 }
 
+/** Drop every stabilisation track. Clip ids are not reused across projects. */
+export function clearAllMotionKnots(): void {
+  motionCache.clear();
+}
+
 /** Processed program audio (denoise + voice effect applied) for export. */
 const processedAudio = new Map<string, AudioBuffer>();
 /**

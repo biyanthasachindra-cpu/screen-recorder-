@@ -21,6 +21,7 @@ import { deleteClipByMode, trimClipByMode, moveClipByMode } from '../lib/timelin
 import { buildSurpriseEdit } from '../lib/timeline/surprise';
 import { generateAutoZooms, generateClickZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { uid } from '../lib/captions/srt';
+import { clearAllMotionKnots, clearAudioProcessing } from '../lib/audio/runtime';
 
 export interface Toast {
   id: string;
@@ -137,6 +138,12 @@ function reducer(state: StudioState, action: Action): StudioState {
         assets: { frames: action.frames ?? [] },
         cursorTrack: action.cursorTrack,
       };
+      // Runtime caches are keyed by clip id and by "program": ids from the
+      // previous recording would otherwise leak into this one. In particular a
+      // prepared audio buffer from the last video would be mixed into the next
+      // export.
+      clearAllMotionKnots();
+      clearAudioProcessing();
       return {
         ...state,
         project,
