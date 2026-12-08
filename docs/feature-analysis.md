@@ -26,6 +26,21 @@ documented behaviour.
 | Audio | Music, SFX library, voice effects, denoise, speed/pitch |
 | Captions | 166 styles / 18 categories, 5 layers, word/line timing, SRT/VTT handling |
 
+## VN feature-menu audit (2026-12-02)
+
+Every feature in the vlognow.me Features menu was re-checked against the code,
+not the earlier notes. 22 of 24 are built and reach the exported file.
+
+| Not implemented | Why |
+| --- | --- |
+| Frame Interpolation | Needs motion estimation between frames; `captureStream(fps)` only captures more often, it does not synthesise frames |
+| Main Track Mode | A pin that stops overlays displacing a clip — genuinely absent, not just unlabelled |
+
+Full evidence table: [vn-feature-audit.md](vn-feature-audit.md).
+
+Two earlier claims were wrong and are corrected there: both were carried as
+"already exist locally" when neither did.
+
 ## Gaps this pass closed
 
 ### 1. Caption placement and layering (Capify 1.1.1)
