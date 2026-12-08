@@ -57,7 +57,25 @@ and PiP with a picker in the layer inspector.
 - `Project.audioFadeOut` — scheduled on the export master gain, so it survives
   the whole take
 
-### 4. Bug fixed while verifying
+### 4. `.cube` LUT import
+
+- `lib/fx/lut.ts` — parser (TITLE / LUT_3D_SIZE / DOMAIN_MIN / DOMAIN_MAX, with
+  specific errors for 1D LUTs, wrong row counts and bad rows) and trilinear
+  sampling in the LUT's own grid, clamping outside the domain rather than
+  extrapolating
+- `lib/fx/lutCache.ts` — parsed tables stay in a module registry; the clip only
+  carries `{ id, name, strength }`, so project JSON stays small
+- `applyColorGrade` applies the LUT last, after curves and HSL; `hasColorGrade`
+  returns true for a LUT so the grade pass actually runs
+- Export needed no change — it already gates on `hasColorGrade`
+
+Measured on real footage: a 17³ teal-orange LUT changed **96.1%** of sampled
+pixels (mean diff 44/765); strength ramps linearly (0→50 = 22.06,
+50→100 = 21.74); strength 0 is byte-identical to no LUT. The export pixel path
+was confirmed on dark/mid/bright samples: `[20,20,20] → [0,22,68]`,
+`[240,235,230] → [255,237,181]`.
+
+### 5. Bug fixed while verifying
 
 Adding a sticker or shape never selected it, so its inspector never opened and
 the new blend picker was unreachable. The layer id is now minted by the caller
@@ -69,7 +87,7 @@ races the render's stale `project`.
 | Capify / VN feature | Status | Reason |
 | --- | --- | --- |
 | Colour grade: 16 look tiles showing *your own* video on hover | Partial | We have 11 CSS presets and RGB curves, but no per-tile live thumbnails |
-| `.cube` LUT import | Not built | Needs a LUT parser + 3D interpolation in `applyColorGrade`; well-scoped, good next candidate |
+| `.cube` LUT import | **Built** | `lib/fx/lut.ts` + `lutCache.ts`; see below |
 | 22 in/out layer animations | Not built | Our transitions exist but per-layer entrance/exit presets do not |
 | Image layers (PNG/JPG/WebP logo) | Not built | Needs decode + the same blend/opacity path PiP already has |
 | Gradient layers | Not built | Capify 1.1.1; canvas gradient fill + keyframes |
