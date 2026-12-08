@@ -3,6 +3,7 @@
 // Auto-captures key frames during recording (scene-activity driven).
 
 import { getPersonMask } from './segmenter';
+import { normalizePointer, resolveCursorSurface, type SurfaceRect } from './cursorSurface';
 import { uid } from '../captions/srt';
 import type { CursorSample, FrameCapture } from '../../types';
 
@@ -74,6 +75,14 @@ export class ScreenRecorder {
   private mimeType = 'video/webm';
   private options: RecorderOptions = DEFAULT_OPTIONS;
   private callbacks: RecorderCallbacks = {};
+  /**
+   * Where the captured surface sits on the virtual desktop, in CSS pixels of
+   * the browser window. Pointer events only tell us window coordinates, so
+   * without this the cursor overlay would be normalised to the window and land
+   * in the wrong place whenever the capture is a monitor or a bigger window.
+   * Null when the surface is exactly the window.
+   */
+  private cursorSurface: SurfaceRect | null = null;
   private webcamBlurMaskTimestamp = 0;
 
   async start(options: Partial<RecorderOptions>, callbacks: RecorderCallbacks = {}): Promise<void> {
@@ -118,6 +127,16 @@ export class ScreenRecorder {
     const scale = Math.min(1, this.options.maxWidth / srcW);
     const width = Math.round(srcW * scale);
     const height = Math.round(srcH * scale);
+    this.cursorSurface = resolveCursorSurface(settings.displaySurface, srcW, srcH, {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      outerWidth: window.outerWidth,
+      outerHeight: window.outerHeight,
+      screenX: window.screenX,
+      screenY: window.screenY,
+      screenWidth: window.screen?.width,
+      screenHeight: window.screen?.height,
+    });
 
     this.screenVideo = document.createElement('video');
     this.screenVideo.srcObject = this.screenStream;
@@ -351,9 +370,13 @@ export class ScreenRecorder {
   private sample(clientX: number, clientY: number, click: boolean): CursorSample {
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
+    // Map window coordinates into the captured surface so the pointer lands on
+    // the same pixel it did while recording, even when the capture is a
+    // monitor or the whole browser window rather than the tab.
+    const pos = normalizePointer(clientX, clientY, this.cursorSurface, w, h);
     return {
-      x: Math.min(1, Math.max(0, clientX / w)),
-      y: Math.min(1, Math.max(0, clientY / h)),
+      x: pos.x,
+      y: pos.y,
       t: (performance.now() - this.startedAt) / 1000,
       click,
     };
@@ -365,6 +388,7 @@ export class ScreenRecorder {
     window.addEventListener('pointerdown', this.onPointerDown, { passive: true });
   }
   private stopCursorTracking(): CursorSample[] {
+    this.cursorSurface = null;
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerdown', this.onPointerDown);
     return this.cursorTrack;

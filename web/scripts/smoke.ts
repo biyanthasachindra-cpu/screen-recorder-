@@ -23,6 +23,9 @@ import { cacheExport, listCachedExports, deleteCachedExport, pruneExports } from
 import { getPwaStatus, subscribePwa, promptInstall, canPromptInstall } from '../src/lib/pwa/register';
 import { mainTrackOf, editsRipple, deleteClipByMode, trimClipByMode, moveClipByMode, trackGaps, isInGap, overlaps, closeGaps } from '../src/lib/timeline/mainTrack';
 import { emptyProject } from '../src/lib/timeline/project';
+import { hasCursor, sampleCursor, recentClick, drawCursor, CLICK_RING_SECONDS } from '../src/lib/fx/cursor';
+import { resolveCursorSurface, normalizePointer } from '../src/lib/recorder/cursorSurface';
+import type { CursorSample } from '../src/types';
 import type { Project, VideoClip } from '../src/types';
 import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
 import { sampleKeyframes, upsertKeyframe, removeKeyframe, hasPropertyKeyframes } from '../src/lib/timeline/keyframes';
@@ -1139,6 +1142,106 @@ pending.push((async () => {
     const twice = closeGaps(once);
     return once.every((c, i) => Math.abs(c.timelineStart - twice[i].timelineStart) < 1e-9);
   })());
+}
+
+// 18) Cursor overlay — recorded samples must actually render
+{
+  const track: CursorSample[] = [
+    { x: 0.1, y: 0.1, t: 0, click: false },
+    { x: 0.5, y: 0.5, t: 1, click: false },
+    { x: 0.9, y: 0.9, t: 2, click: true },
+  ];
+  ok('hasCursor rejects empty and single-sample tracks', hasCursor([]) === false && hasCursor([track[0]]) === false);
+  ok('hasCursor accepts a real track', hasCursor(track) === true);
+  ok('the click ring window is short enough to feel like feedback', CLICK_RING_SECONDS > 0.2 && CLICK_RING_SECONDS < 0.8);
+
+  // ── Cursor lands on the captured surface, not just the window ────────────
+  // A recording that captures the whole screen must place the pointer where it
+  // actually was on screen; normalising by the viewport would be visibly wrong.
+  {
+    // Maximised window on a 1512x982 laptop: a 25px OS bar sits above the
+    // 957px window, whose own 82px toolbar sits above the 875px viewport.
+    const win = { innerWidth: 1512, innerHeight: 875, outerWidth: 1512, outerHeight: 957, screenX: 0, screenY: 25, screenWidth: 1512, screenHeight: 982 };
+    const s = resolveCursorSurface('monitor', 3024, 1964, win); // capture is the screen, at 2x DPR
+    ok('monitor capture maps onto the whole screen', Boolean(s) && s!.width === 1512 && s!.height === 982);
+    // Viewport top on screen = OS bar (25) + toolbar (82) = 107.
+    const p1 = normalizePointer(0, 0, s, 1512, 875);
+    ok('pointer maps below the browser chrome, not the screen corner', Math.abs(p1.y - 107 / 982) < 0.002, `${(p1.y * 982).toFixed(1)}px`);
+    const centre = normalizePointer(756, 437, s, 1512, 875);
+    ok('viewport centre maps down by the chrome height', Math.abs(centre.y - (437 + 107) / 982) < 0.002, `${(centre.y * 982).toFixed(1)}px`);
+    ok('normalised coordinates stay inside the frame', centre.x > 0 && centre.x < 1 && centre.y > 0 && centre.y < 1);
+  }
+  {
+    const win = { innerWidth: 1280, innerHeight: 720, outerWidth: 1280, outerHeight: 720, screenX: 0, screenY: 0, screenWidth: 1280, screenHeight: 720 };
+    ok('fullscreen capture needs no remapping', resolveCursorSurface('monitor', 1280, 720, win) === null);
+    const p = normalizePointer(640, 360, null, 1280, 720);
+    ok('window-normalised fallback is dead centre', Math.abs(p.x - 0.5) < 1e-9 && Math.abs(p.y - 0.5) < 1e-9);
+  }
+  {
+    const win = { innerWidth: 1400, innerHeight: 800, outerWidth: 1400, outerHeight: 900, screenX: 0, screenY: 0, screenWidth: 1920, screenHeight: 1080 };
+    const s = resolveCursorSurface('window', 1400, 900, win);
+    ok('window capture accounts for the tab strip', Boolean(s) && Math.abs(s!.top - 100) < 1e-9, `top ${s?.top}`);
+    ok('window capture keeps the full window size', s!.width === 1400 && s!.height === 900);
+  }
+  {
+    const win = { innerWidth: 1400, innerHeight: 800, outerWidth: 1400, outerHeight: 900, screenX: 0, screenY: 0 };
+    ok('tab capture is left alone', resolveCursorSurface('browser', 1400, 800, win) === null);
+  }
+  ok('cursor interpolates between samples', (() => {
+    const s = sampleCursor(track, 0.5)!;
+    return Math.abs(s.x - 0.3) < 1e-6 && Math.abs(s.y - 0.3) < 1e-6;
+  })());
+  ok('cursor holds last position after the final sample', (() => {
+    const s = sampleCursor(track, 5)!;
+    return Math.abs(s.x - 0.9) < 1e-6;
+  })());
+  ok('cursor is null before the first sample', sampleCursor(track, -1) === null);
+  ok('click ring shows right after a click', recentClick(track, 2.1) !== null);
+  ok('click ring expires', recentClick(track, 2 + CLICK_RING_SECONDS + 0.2) === null);
+  ok('no ring when there was no click', recentClick([track[0], track[1]], 1) === null);
+  // No DOM under Node, so record the drawing calls instead of rasterising.
+  // This still proves the right geometry is emitted: a no-op stub would fail
+  // the "paints something" assertion just as a broken renderer would.
+  const recordingCtx = () => {
+    const calls: { op: string; args: unknown[] }[] = [];
+    const rec = (op: string) => (...args: unknown[]) => { calls.push({ op, args }); };
+    const ctx = {
+      save: rec('save'), restore: rec('restore'), translate: rec('translate'), scale: rec('scale'),
+      beginPath: rec('beginPath'), moveTo: rec('moveTo'), lineTo: rec('lineTo'), closePath: rec('closePath'),
+      arc: rec('arc'), fill: rec('fill'), stroke: rec('stroke'), clip: rec('clip'),
+      set fillStyle(_v: string) {}, set strokeStyle(_v: string) {},
+      set lineWidth(_v: number) {}, set globalAlpha(_v: number) {},
+    };
+    return { ctx: ctx as unknown as CanvasRenderingContext2D, calls };
+  };
+  {
+    const { ctx, calls } = recordingCtx();
+    drawCursor(ctx, [], 1, 8, 8);
+    ok('empty track draws nothing', calls.length === 0, `${calls.length} calls`);
+  }
+  {
+    const { ctx, calls } = recordingCtx();
+    drawCursor(ctx, track, 1, 640, 360);
+    const arc = calls.find((c) => c.op === 'arc');
+    const moveTo = calls.find((c) => c.op === 'moveTo');
+    ok('cursor draws the arrow at the interpolated point', Boolean(moveTo) && calls.some((c) => c.op === 'fill'), `${calls.length} calls`);
+    ok('cursor draws at the sample position', (() => {
+      const tr = calls.filter((c) => c.op === 'translate').pop();
+      if (!tr) return false;
+      // At t=1 the pointer is dead centre: 0.5 * 640, 0.5 * 360.
+      return Math.abs((tr.args[0] as number) - 320) < 1e-6 && Math.abs((tr.args[1] as number) - 180) < 1e-6;
+    })());
+    ok('no click ring when the sample was not a click', !arc);
+  }
+  {
+    const { ctx, calls } = recordingCtx();
+    drawCursor(ctx, track, 2.05, 640, 360);
+    const arc = calls.find((c) => c.op === 'arc');
+    ok('click ring is drawn after a click', Boolean(arc));
+    ok('ring is centred on the click',
+      Boolean(arc) && Math.abs((arc!.args[0] as number) - 0.9 * 640) < 1e-6
+        && Math.abs((arc!.args[1] as number) - 0.9 * 360) < 1e-6);
+  }
 }
 
 (async () => {

@@ -77,6 +77,7 @@ import MainTrackPanel from './MainTrackPanel';
 import { SHAPES, shapeThumbnail, SHAPE_DEFAULT_COLOR } from '../lib/overlays/shapes';
 import { readGiphyKey, writeGiphyKey, searchGiphyStickers, GiphyError, type GiphySticker } from '../lib/overlays/giphy';
 import { drawOverlays, drawPipSampled } from '../lib/overlays/render';
+import { drawCursor, hasCursor } from '../lib/fx/cursor';
 import { sampleKeyframes, hasPropertyKeyframes } from '../lib/timeline/keyframes';
 import KeyframePanel from './KeyframePanel';
 import { CaptionStack } from './CaptionPreview';
@@ -1332,8 +1333,13 @@ export default function EditorView() {
       ctx.save();
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, w, h);
-      // PiP clips first (below stickers, above the video) — same order as export
+      // Pointer + click ring over the video, under PiP/overlays — same order as
+      // the exporter, so the preview and the file agree.
       const tt = tRef.current;
+      if (hasCursor(project.cursorTrack) && clipAtTime(project.clips, tt).clip) {
+        drawCursor(ctx, project.cursorTrack, tt, w, h);
+      }
+      // PiP clips first (below stickers, above the video) — same order as export
       for (const pip of project.pip ?? []) {
         if (tt < pip.start || tt > pip.end) continue;
         // Still-image layer: decode once, draw every frame.

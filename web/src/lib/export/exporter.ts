@@ -14,6 +14,7 @@ import { composeClipFilter } from '../fx/color';
 import { applyChromaKey } from '../fx/chromaKey';
 import { applyColorGrade, hasColorGrade } from '../fx/colorGrade';
 import { drawOverlays, drawPipSampled } from '../overlays/render';
+import { drawCursor, hasCursor } from '../fx/cursor';
 import { drawVideoTracks, seek as seekTrackVideo } from './trackRender';
 import { applyAdjustments, activeAdjustments } from '../fx/adjust';
 import { compositeSplit } from '../fx/splitScreen';
@@ -1108,6 +1109,20 @@ async function drawFrame(
   }
   ctx.restore();
   ctx.filter = 'none';
+
+  // ── Pointer + click ring ──────────────────────────────────────────────────
+  // Samples are normalised to the captured window, so they map straight onto
+  // the composed frame box. Skipped during a gap, where there is no picture to
+  // point at.
+  if (activeClip && hasCursor(project.cursorTrack)) {
+    ctx.save();
+    ctx.beginPath();
+    roundRectPath(ctx, frameX, frameY, frameW, frameH, cornerR);
+    ctx.clip();
+    ctx.translate(frameX, frameY);
+    drawCursor(ctx, project.cursorTrack, t, frameW, frameH);
+    ctx.restore();
+  }
 
   // ── Mosaic / privacy patches (VN-style) ───────────────────────────────────
   const mosaicRegions = activeMosaic(activeClip);
