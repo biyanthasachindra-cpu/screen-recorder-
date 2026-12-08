@@ -62,10 +62,12 @@ import {
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
-import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes, setOverlayGlow, addAdjustment, addMotionFx, updateMotionFx, removeMotionFx, clearMotionFx, addMosaicRegion, updateMosaicRegion, removeMosaicRegion, clearMosaic, setCutout, updateCutout, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot, updateSplit } from '../lib/timeline/project';
+import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes, setOverlayGlow, addAdjustment, addMotionFx, updateMotionFx, removeMotionFx, clearMotionFx, addMosaicRegion, updateMosaicRegion, removeMosaicRegion, clearMosaic, setCutout, updateCutout, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot, updateSplit, setClipLut, updateClipLut } from '../lib/timeline/project';
 import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
 import { CHROMA_PRESETS, CHROMA_DEFAULTS } from '../lib/fx/chromaKey';
 import { HSL_CHANNELS, identityCurve, hasColorGrade, applyColorGrade, isHslNeutral } from '../lib/fx/colorGrade';
+import { parseCubeLut } from '../lib/fx/lut';
+import { registerLut, getLut } from '../lib/fx/lutCache';
 import type { ClipHsl } from '../types';
 import CurveEditor from './CurveEditor';
 import { SHAPES, shapeThumbnail, SHAPE_DEFAULT_COLOR } from '../lib/overlays/shapes';
@@ -1017,6 +1019,18 @@ export default function EditorView() {
 
   const clipFilterStr = useMemo(() => composeClipFilter(activeClip), [activeClip]);
   const gradeNeeded = useMemo(() => hasColorGrade(activeClip), [activeClip]);
+  // Everything that changes the graded pixels. The draw loop skips frames while
+  // the video is paused and its time has not moved, so without this dependency a
+  // strength/slider tweak would not repaint until playback resumed.
+  const gradeSignature = useMemo(
+    () =>
+      JSON.stringify([
+        activeClip?.hsl ?? null,
+        activeClip?.curves ?? null,
+        activeClip?.lut ? [activeClip.lut.id, activeClip.lut.strength] : null,
+      ]),
+    [activeClip?.hsl, activeClip?.curves, activeClip?.lut?.id, activeClip?.lut?.strength],
+  );
   const gradeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hslChannel, setHslChannel] = useState<keyof ClipHsl>('master');
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1081,6 +1095,7 @@ export default function EditorView() {
     return fx.length ? sampleMotionFxStack(fx, t) : null;
   }, [activeClip, selectedClip, t]);
   const motionCss = liveMotion ? motionFxCss(liveMotion) : 'none';
+  const [lutError, setLutError] = useState<string | null>(null);
   const captionsOverLayers = Boolean(project.captionSettings?.overLayers);
   // Fade to black — mirrors the export so the last frames match exactly.
   const fadeBlackSeconds = Math.max(0, Math.min(5, project.fadeToBlack ?? 0));
@@ -1144,7 +1159,7 @@ export default function EditorView() {
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gradeNeeded, playing, activeClip?.id, clipFilterStr]);
+  }, [gradeNeeded, playing, activeClip?.id, clipFilterStr, gradeSignature]);
 
   // ── Overlays (stickers/GIFs/shapes): preview canvas + drag handling ───────
   const hasOverlays = project.overlays.length > 0 || (project.pip ?? []).length > 0 || Boolean(project.textTemplate);
@@ -1490,6 +1505,29 @@ export default function EditorView() {
   const onOverlayPointerUp = () => {
     overlayDragRef.current = null;
     pipDragRef.current = null;
+  };
+
+  // Import a .cube LUT: parse, register the table in the runtime cache, and
+  // attach the id to the selected clip. Failures are shown inline, not toasted
+  // away — a rejected file needs to stay readable.
+  const handleLutFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // allow re-picking the same file
+    if (!file || !selectedClipId) return;
+    try {
+      const text = await file.text();
+      const { lut, error } = parseCubeLut(text, file.name);
+      if (!lut) {
+        setLutError(error ?? 'That file is not a readable .cube LUT.');
+        return;
+      }
+      setLutError(null);
+      const id = registerLut(lut);
+      mutateProject((pr) => setClipLut(pr, selectedClipId, { id, name: lut.title || file.name, strength: 1 }));
+      toast('success', `LUT applied: ${lut.title || file.name}`);
+    } catch (err) {
+      setLutError(err instanceof Error ? err.message : 'Could not read that file.');
+    }
   };
 
   // Adding a layer selects it, so its inspector (blend, keyframes, colour) opens
@@ -2384,6 +2422,58 @@ export default function EditorView() {
             Clear HSL
           </button>
           <p className="faint" style={{ fontSize: 9, marginTop: 6, lineHeight: 1.4 }}>Six 60° ranges with smooth overlap + master. Double-click a slider to reset it. Applied per-pixel; the backdrop/person passes reuse the graded frame in export.</p>
+        </div>
+
+        {/* 3D LUT — import a .cube look */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Palette size={12} /> LUT <span style={{ color: 'var(--text-faint)' }}>· .cube look</span></div>
+          {selectedClip ? (
+            <>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <label className="btn btn-sm btn-ghost" style={{ flex: 1, textAlign: 'center', cursor: 'pointer' }}>
+                  {selectedClip.lut ? 'Replace .cube…' : 'Import .cube…'}
+                  <input
+                    type="file"
+                    accept=".cube,text/plain"
+                    data-testid="lut-file-input"
+                    style={{ display: 'none' }}
+                    onChange={handleLutFile}
+                  />
+                </label>
+                {selectedClip.lut && (
+                  <button
+                    className="btn btn-sm btn-ghost"
+                    aria-label="Remove LUT"
+                    onClick={() => mutateProject((pr) => setClipLut(pr, selectedClipId!, null))}
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+              {lutError && (
+                <p style={{ fontSize: 9, marginTop: 6, color: 'var(--danger, #ff6b6b)', lineHeight: 1.45 }} data-testid="lut-error">{lutError}</p>
+              )}
+              {selectedClip.lut && (
+                <div style={{ marginTop: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span className="dim" style={{ fontSize: 9, width: 44 }}>Strength</span>
+                    <input type="range" min={0} max={1} step={0.01}
+                      value={selectedClip.lut.strength}
+                      aria-label="LUT strength"
+                      onChange={(e) => mutateProject((pr) => updateClipLut(pr, selectedClipId!, { strength: Number(e.target.value) }))}
+                      style={{ flex: 1 }} />
+                    <span className="dim" style={{ fontSize: 9, width: 30, textAlign: 'right' }}>{Math.round(selectedClip.lut.strength * 100)}%</span>
+                  </div>
+                  <p className="faint" style={{ fontSize: 9, marginTop: 4, wordBreak: 'break-all' }}>{selectedClip.lut.name} · {(getLut(selectedClip.lut.id)?.size ?? 0)}³</p>
+                </div>
+              )}
+              {!selectedClip.lut && (
+                <p className="faint" style={{ fontSize: 9, marginTop: 6, lineHeight: 1.45 }}>Adobe / Resolve 3D LUTs (.cube) grade this clip. The file stays in your browser — nothing is uploaded.</p>
+              )}
+            </>
+          ) : (
+            <p className="faint" style={{ fontSize: 10 }}>Select a clip to import a LUT.</p>
+          )}
         </div>
 
         {/* Curves — master + per-channel tonal curves */}

@@ -7,6 +7,8 @@
 // lookups per channel.
 // Preview and export share applyColorGrade() — visual parity by construction.
 
+import { applyLutToImageData } from './lut';
+import { getLut } from './lutCache';
 import type { ClipCurves, ClipHsl, CurvePoint, HslRangeAdjust, VideoClip } from '../../types';
 
 export const HSL_CHANNELS = [
@@ -64,6 +66,8 @@ export const isCurveSetNeutral = (c: ClipCurves | null | undefined): boolean =>
 
 export function hasColorGrade(clip: VideoClip | null | undefined): boolean {
   if (!clip) return false;
+  // A LUT alone must switch the grade canvas on, otherwise the look never runs.
+  if (clip.lut && clip.lut.strength > 0 && getLut(clip.lut.id)) return true;
   return !isHslNeutral(clip.hsl) || !isCurveSetNeutral(clip.curves);
 }
 
@@ -284,7 +288,16 @@ export function applyColorGrade(img: ImageData, clip: VideoClip | null | undefin
   const hsl = clip.hsl;
   const hslActive = !isHslNeutral(hsl);
 
-  if (!curvesActive && !hslActive) return;
+  // 3) Imported .cube LUT — resolved from the runtime cache
+  const lut = clip.lut ? getLut(clip.lut.id) : null;
+  const lutStrength = lut ? Math.min(1, Math.max(0, clip.lut!.strength)) : 0;
+  const lutActive = Boolean(lut && lutStrength > 0);
+
+  if (!curvesActive && !hslActive) {
+    // A LUT is a whole-frame transform, so it does not need the loop below.
+    if (lutActive && lut) applyLutToImageData(img, lut, lutStrength);
+    return;
+  }
 
   for (let i = 0; i < data.length; i += 4) {
     let r = data[i], g = data[i + 1], b = data[i + 2];
@@ -326,4 +339,7 @@ export function applyColorGrade(img: ImageData, clip: VideoClip | null | undefin
     data[i + 1] = g;
     data[i + 2] = b;
   }
+
+  // The LUT runs last: curves and HSL correct the image, the look styles it.
+  if (lutActive && lut) applyLutToImageData(img, lut, lutStrength);
 }

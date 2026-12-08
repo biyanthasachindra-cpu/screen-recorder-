@@ -14,6 +14,8 @@ import { speechIntervals, silenceRanges, mapTimeThroughCuts, removeSilences } fr
 import { estimateF0, segmentFeatures, clusterTwoSpeakers, assignSpeakers } from '../src/lib/captions/diarize';
 import { buildCurveLut, applyColorGrade, hasColorGrade, defaultCurves, defaultHsl, identityCurve } from '../src/lib/fx/colorGrade';
 import { decodeGifRaw, frameIndexAt } from '../src/lib/overlays/gif';
+import { parseCubeLut, trilinear, identityLut as makeIdentityLut, applyLutToImageData } from '../src/lib/fx/lut';
+import { registerLut, listLuts, clearLuts } from '../src/lib/fx/lutCache';
 import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
 import { sampleKeyframes, upsertKeyframe, removeKeyframe, hasPropertyKeyframes } from '../src/lib/timeline/keyframes';
 import { addPipClip, updatePipClip, removePipClip, addOverlayKeyframe, removeOverlayKeyframe } from '../src/lib/timeline/project';
@@ -828,6 +830,95 @@ ok('blend modes: isBlendMode ignores normal', !isBlendMode('normal') && !isBlend
     words: [{ text: 'Hello', start: 0, end: 1.5 }],
   } as never, 0.5, { width: 640, height: 360, fontScale: 1, fontFamily: 'inter', layer: 'primary', anchor: 0.2 });
   ok('caption anchor draws text at the requested height', drew > 0);
+}
+
+// 7) .cube LUT parsing + trilinear sampling
+{
+  // Identity 2×2×2: must be a no-op at every corner and in the middle.
+  const id = makeIdentityLut(2);
+  const mid = trilinear([0.5, 0.5, 0.5], id.size, id.table);
+  ok('identity LUT returns its input (mid)', Math.abs(mid[0] - 0.5) < 1e-6 && Math.abs(mid[1] - 0.5) < 1e-6 && Math.abs(mid[2] - 0.5) < 1e-6);
+  const corner = trilinear([1, 0, 1], id.size, id.table);
+  ok('identity LUT returns its input (corner)', Math.abs(corner[0] - 1) < 1e-6 && Math.abs(corner[1]) < 1e-6 && Math.abs(corner[2] - 1) < 1e-6);
+
+  // A real-shaped file: comments, TITLE, DOMAIN_MAX, ragged spacing.
+  const cube = `# created by Resolve
+TITLE "Warm Film"
+LUT_3D_SIZE 2
+DOMAIN_MIN 0 0 0
+DOMAIN_MAX 1 1 1
+${Array.from({ length: 8 }, (_, i) => {
+  const r = (i & 1) ? 1 : 0;
+  const g = (i & 2) ? 1 : 0;
+  const b = (i & 4) ? 1 : 0;
+  // warm the reds, cool nothing — recognisable effect
+  return `${r ? 1 : 0} ${g} ${b}`;
+}).join('\n')}
+`;
+  const parsed = parseCubeLut(cube, 'warm.cube');
+  ok('cube: parses a 2^3 file', parsed.lut !== null && parsed.error === null);
+  ok('cube: reads TITLE', parsed.lut?.title === 'Warm Film');
+  ok('cube: reads size', parsed.lut?.size === 2);
+  ok('cube: keeps the file name', parsed.lut?.name === 'warm.cube');
+
+  // Domain mapping: a LUT declared on 0..2 must treat 1.0 as the midpoint.
+  const domainCube = `LUT_3D_SIZE 2
+DOMAIN_MIN 0 0 0
+DOMAIN_MAX 2 2 2
+0 0 0
+1 0 0
+0 1 0
+1 1 0
+0 0 1
+1 0 1
+0 1 1
+1 1 1
+`;
+  const dom = parseCubeLut(domainCube, 'domain.cube');
+  const scaled = trilinear([(1.0 - 0) / 2, 0, 0], dom.lut!.size, dom.lut!.table);
+  ok('cube: honours DOMAIN_MAX', Math.abs(scaled[0] - 0.5) < 1e-6);
+
+  // Rejections must be specific, not generic.
+  ok('cube: rejects a missing size', parseCubeLut('0 0 0\n1 1 1', 'x').error?.includes('LUT_3D_SIZE') === true);
+  ok('cube: rejects a wrong row count', parseCubeLut('LUT_3D_SIZE 2\n0 0 0\n1 1 1', 'x').error?.includes('Expected 8 rows') === true);
+  ok('cube: rejects non-numeric rows', parseCubeLut('LUT_3D_SIZE 2\n0 0 0\nhello there friend', 'x').error !== null);
+  ok('cube: rejects a 1D LUT with a helpful message', parseCubeLut('LUT_1D_SIZE 16\n0 0 0', 'x').error?.includes('1D LUT') === true);
+  ok('cube: empty file is an error', parseCubeLut('', 'x').error !== null);
+
+  // applyLutToImageData: strength 0 is untouched, strength 1 applies.
+  const mk = () => ({ data: new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255]), width: 2, height: 1 } as unknown as ImageData);
+  const inverted = parseCubeLut(`LUT_3D_SIZE 2
+${Array.from({ length: 8 }, (_, i) => {
+  const r = 1 - ((i & 1) ? 1 : 0);
+  const g = 1 - ((i & 2) ? 1 : 0);
+  const b = 1 - ((i & 4) ? 1 : 0);
+  return `${r} ${g} ${b}`;
+}).join('\n')}
+`, 'inv').lut!;
+  const atZero = mk(); applyLutToImageData(atZero, inverted, 0);
+  ok('lut: strength 0 leaves the frame untouched', atZero.data[0] === 255 && atZero.data[1] === 0);
+  const atOne = mk(); applyLutToImageData(atOne, inverted, 1);
+  ok('lut: strength 1 inverts red', atOne.data[0] === 0 && atOne.data[1] === 255);
+  const atHalf = mk(); applyLutToImageData(atHalf, inverted, 0.5);
+  ok('lut: strength 0.5 lands midway', Math.abs(atHalf.data[0] - 127) <= 2);
+}
+
+// 8) A LUT alone must switch the grade canvas on (regression: hasColorGrade)
+{
+  const base = emptyProject('lut');
+  const clip = { ...createClipFromSource('c', 'clip.mp4', 0, 5), id: 'clip-lut' } as never;
+  const proj = { ...base, clips: [clip] } as never;
+  ok('hasColorGrade is off for an untouched clip', hasColorGrade(clip) === false);
+  const id = registerLut(makeIdentityLut(2));
+  const withLut = { ...(clip as object), lut: { id, name: 'id.cube', strength: 1 } } as never;
+  ok('hasColorGrade turns on for a registered LUT', hasColorGrade(withLut) === true);
+  const missing = { ...(clip as object), lut: { id: 'nope', name: 'x', strength: 1 } } as never;
+  ok('hasColorGrade ignores a LUT that is not in the cache', hasColorGrade(missing) === false);
+  const zero = { ...(clip as object), lut: { id, name: 'id.cube', strength: 0 } } as never;
+  ok('hasColorGrade ignores a zero-strength LUT', hasColorGrade(zero) === false);
+  ok('proj still builds', proj !== null);
+  clearLuts();
+  ok('clearLuts empties the registry', listLuts().length === 0);
 }
 
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);

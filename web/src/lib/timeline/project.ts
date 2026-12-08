@@ -1,7 +1,7 @@
 // Timeline project model operations: splitting, ripple delete, trimming,
 // clip insertion. All operations are pure functions over the project.
 
-import type { AdjustmentLayer, AudioEffects, CutoutSettings, ClipMask, KeyframeCurve, KeyframeEase, ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, PipClip, Project, MotionFx, MosaicRegion, SpeedCurveId, SplitLayout, SplitScreen, SplitSlot, Stabilization, StickerGlow, TemplateSlot, TextTemplate, TimedOverlay, VideoClip, ZoomKeyframe } from '../../types';
+import type { AdjustmentLayer, AudioEffects, CutoutSettings, ClipMask, KeyframeCurve, KeyframeEase, ClipTransition, ClipAdjust, ChromaKeySettings, ClipCurves, ClipHsl, CropRect, HslRangeAdjust, PipClip, Project, MotionFx, MosaicRegion, SpeedCurveId, SplitLayout, SplitScreen, SplitSlot, Stabilization, StickerGlow, TemplateSlot, TextTemplate, TimedOverlay, VideoClip, ZoomKeyframe, LutSetting } from '../../types';
 import { upsertKeyframe, removeKeyframe, removePropertyKeyframes, type PropertyKeyframe } from './keyframes';
 import { defaultCurves, defaultHsl } from '../fx/colorGrade';
 import { uid } from '../captions/srt';
@@ -891,6 +891,15 @@ export function updateCutout(project: Project, clipId: string, patch: Partial<Cu
   return mapClip(project, clipId, (c) =>
     c.cutout ? { ...c, cutout: { ...c.cutout, ...patch } } : c,
   );
+}
+
+/** Attach (or clear) an imported .cube LUT on one clip. */
+export function setClipLut(project: Project, clipId: string, lut: LutSetting | null): Project {
+  return mapClip(project, clipId, (c) => ({ ...c, lut }));
+}
+
+export function updateClipLut(project: Project, clipId: string, patch: Partial<LutSetting>): Project {
+  return mapClip(project, clipId, (c) => (c.lut ? { ...c, lut: { ...c.lut, ...patch } } : c));
 }
 
 export function setOverlayGlow(project: Project, overlayId: string, glow: StickerGlow | null): Project {

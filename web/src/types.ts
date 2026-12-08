@@ -149,6 +149,17 @@ export interface VideoClip {
   mosaic?: MosaicRegion[] | null; // blur / pixelate / hex / triangle privacy regions (VN-style)
   motionFx?: MotionFx[] | null; // timed motion effects (zoom / shake / spin / pulse ...)
   cutout?: CutoutSettings | null; // person cutout: seamless backdrop or transparent subject
+  /** Imported .cube LUT applied to this clip (Capify / Resolve style). */
+  lut?: LutSetting | null;
+}
+
+/** A `.cube` LUT attached to a clip. The table lives in a runtime cache. */
+export interface LutSetting {
+  /** Cache key into the loaded LUT table (see lib/fx/lutCache). */
+  id: string;
+  name: string;
+  /** 0..1 blend between the original frame and the graded result. */
+  strength: number;
 }
 
 export type MosaicStyle = 'blur' | 'pixel' | 'hex' | 'triangle';
