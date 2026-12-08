@@ -12,11 +12,11 @@ Date: 2026-12-02 · branch `arena/1670843c-screen-recorder`
 
 | Status | Count |
 | --- | --- |
-| Built and exporting | 22 |
-| Not implemented | 2 |
+| Built and exporting | 23 |
+| Not implemented | 1 |
 
-**Missing: Frame Interpolation and Main Track Mode.** Everything else in the
-menu is real and reaches the exported file.
+**Missing: Frame Interpolation.** Everything else in the menu is real and
+reaches the exported file.
 
 ## Video
 
@@ -24,7 +24,7 @@ menu is real and reaches the exported file.
 | --- | --- | --- |
 | Stories | **Built** | `lib/timeline/story.ts` — presets, sections, beats; "Build timeline" emits ordinary clips + caption titles, so the export path handles it unchanged |
 | Frame Interpolation | **Not implemented** | No frame synthesis anywhere. Every `interpolat` hit is unrelated (audio resampling in `audio/effects.ts`, LUT sampling in `fx/lut.ts`). Nearest thing is the optional 60 fps export setting, which duplicates frames rather than synthesising them |
-| Main Track Mode | **Not implemented** | Zero occurrences of main track / mainTrack in `src/` or `docs/`. VN's feature pins a clip to the main track so overlays cannot displace it; our lanes have no such pin |
+| Main Track Mode | **Built** | `lib/timeline/mainTrack.ts` — Quick closes gaps, Pro keeps absolute timestamps, auto-ripple, main-track position. Gaps render on the timeline and paint the backdrop in export |
 | Mosaic | **Built** | `lib/fx/mosaic.ts` — pixel/blur/hex/triangle regions that track the frame; `exporter.ts` imports `activeMosaic` / `drawMosaicRegions` |
 | Video Stabilizer | **Built** | `lib/fx/stabilize.ts` — motion knots + crop scale; `exporter.ts` uses `motionAt` and `stabilizationScale` |
 | Motion FX | **Built** | `lib/fx/motionFx.ts` — 8 kinds with envelopes; `exporter.ts` samples `sampleMotionFxStack` |
@@ -62,8 +62,8 @@ menu is real and reaches the exported file.
 - **Frame Interpolation** is the one item that would need real work. A credible
   implementation needs motion estimation between frames (optical flow), which
   cannot be faked with frame duplication. It is not attempted here.
-- **Main Track Mode** is small: a flag that pins a clip so overlays and lanes
-  cannot displace it, enforced in preview and export. Listed as a genuine gap
-  rather than quietly omitted.
+- **Main Track Mode** is now built. The real VN semantics are a timeline
+  behaviour (Quick/Pro, auto-ripple, position), not a clip pin as first noted;
+  the audit was corrected after reading VN's own documentation.
 - Both were carried in earlier feature lists as "already exist locally". That
   was wrong — this audit corrects it.
