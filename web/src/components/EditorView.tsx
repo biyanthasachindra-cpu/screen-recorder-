@@ -1099,6 +1099,10 @@ export default function EditorView() {
   const motionCss = liveMotion ? motionFxCss(liveMotion) : 'none';
   const [lutError, setLutError] = useState<string | null>(null);
   const captionsOverLayers = Boolean(project.captionSettings?.overLayers);
+  // V1 hide/mute live on the tracks table (the clip list is V1's payload).
+  const v1Track = project.tracks?.find((tr) => tr.id === 'V1') ?? null;
+  const v1Hidden = Boolean(v1Track?.hidden);
+  const v1Muted = Boolean(v1Track?.muted);
   // Fade to black — mirrors the export so the last frames match exactly.
   const fadeBlackSeconds = Math.max(0, Math.min(5, project.fadeToBlack ?? 0));
   const fadeBlackAlpha =
@@ -1875,6 +1879,8 @@ export default function EditorView() {
           <div
             style={{
               position: 'absolute', inset: 0,
+              // Eye on the Video track hides the program picture in preview too.
+              opacity: v1Hidden ? 0 : 1,
               clipPath: maskClipPath(region?.mask, frameBox),
             }}
           >
@@ -3778,8 +3784,28 @@ export default function EditorView() {
             <div className="playhead" style={{ left: trackLabelWidth + t * pxPerSec }} />
 
             {/* Video track */}
-            <div className="track-row">
-              <div className="track-label">Video</div>
+            <div className="track-row" style={{ opacity: v1Hidden ? 0.45 : 1 }}>
+              <div className="track-label" style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                <button
+                  className="icon-toggle"
+                  style={{ width: 16, height: 16 }}
+                  aria-label={v1Hidden ? 'Show the Video track' : 'Hide the Video track'}
+                  title={v1Hidden ? 'Show the Video track (excluded from export)' : 'Hide the Video track (excluded from export)'}
+                  onClick={() => mutateProject((pr) => setTrackFlag(pr, 'V1', 'hidden', !v1Hidden))}
+                >
+                  {v1Hidden ? <EyeOff size={9} /> : <Eye size={9} />}
+                </button>
+                <button
+                  className="icon-toggle"
+                  style={{ width: 16, height: 16 }}
+                  aria-label={v1Muted ? 'Unmute the Video track' : 'Mute the Video track'}
+                  title={v1Muted ? 'Unmute the Video track' : 'Mute the Video track'}
+                  onClick={() => mutateProject((pr) => setTrackFlag(pr, 'V1', 'muted', !v1Muted))}
+                >
+                  {v1Muted ? <VolumeX size={9} /> : <Volume2 size={9} />}
+                </button>
+                Video
+              </div>
               <div className="track-lane">
                 {project.clips.map((clip) => {
                   const left = clip.timelineStart * pxPerSec;

@@ -944,6 +944,18 @@ ${Array.from({ length: 8 }, (_, i) => {
   })());
 }
 
+// 10) Track flags: hidden (eye) vs muted (audio) must not be conflated
+{
+  const proj = emptyProject('flags');
+  const withTracks = { ...proj, tracks: defaultTracks() } as never;
+  const hidden = setTrackFlag(withTracks, 'V2', 'hidden', true);
+  const muted = setTrackFlag(withTracks, 'V2', 'muted', true);
+  ok('setTrackFlag sets hidden', hidden.tracks.find((t: never) => (t as never as {id:string}).id === 'V2').hidden === true);
+  ok('hiding a track leaves it unmuted', hidden.tracks.find((t: never) => (t as never as {id:string}).id === 'V2').muted === false);
+  ok('muting a track leaves it visible', muted.tracks.find((t: never) => (t as never as {id:string}).id === 'V2').hidden === false);
+  ok('V1 flags are addressable too', setTrackFlag(withTracks, 'V1', 'hidden', true).tracks.find((t: never) => (t as never as {id:string}).id === 'V1').hidden === true);
+}
+
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);
 
 process.exit(failures === 0 ? 0 : 1);

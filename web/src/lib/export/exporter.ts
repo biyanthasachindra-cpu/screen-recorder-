@@ -190,6 +190,10 @@ export async function exportVideo(
   gain.gain.value = 1;
   // Program audio fade-out — the master gain ramps to silence across the last
   // `project.audioFadeOut` seconds. Scheduled once, so it survives the whole take.
+  // V1 mute silences the program audio (the eye handles the picture).
+  if (project.tracks?.find((tr) => tr.id === 'V1')?.muted) {
+    gain.gain.value = 0;
+  }
   const audioFade = Math.max(0, Math.min(10, project.audioFadeOut ?? 0));
   if (audioFade > 0) {
     const end = Math.max(0.01, project.duration);
@@ -953,8 +957,13 @@ async function drawFrame(
   const motionFx = activeMotionFx(activeClip, t);
   const motion = motionFx.length ? sampleMotionFxStack(motionFx, t) : null;
 
-  const paintFrame = (target: CanvasRenderingContext2D) =>
+  // Eye on the Video track hides the program picture; lanes above it, overlays
+  // and captions still export (so titles over a background keep working).
+  const v1Hidden = Boolean(project.tracks?.find((tr) => tr.id === 'V1')?.hidden);
+  const paintFrame = (target: CanvasRenderingContext2D) => {
+    if (v1Hidden) return;
     drawRegion(target, frameSource, frameCrop.sx, frameCrop.sy, frameCrop.sw, frameCrop.sh, frameX, frameY, frameW, frameH, cornerR);
+  };
 
   // Composed frame: rounded clip + drop shadow over the backdrop
   ctx.save();
@@ -1134,7 +1143,9 @@ async function drawFrame(
 
   // ── Extra video tracks V2..V5 (above V1 + person, below PiP) ──
   const splitActive = Boolean(project.split && project.split.layout !== 'none');
-  if (!splitActive && project.tracks?.some((tr) => tr.kind === 'video' && tr.id !== 'V1' && tr.items.length && !tr.muted)) {
+  // `hidden` is the eye (visibility); `muted` only concerns audio. Gating video
+  // on `muted` meant a hidden lane still exported and a muted lane vanished.
+  if (!splitActive && project.tracks?.some((tr) => tr.kind === 'video' && tr.id !== 'V1' && tr.items.length && !tr.hidden)) {
     await drawVideoTracks(ctx, project, t, width, height);
   }
 

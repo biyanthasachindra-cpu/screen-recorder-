@@ -115,7 +115,8 @@ export async function drawVideoTracks(
   if (!lanes.length) return;
   // Bottom → top: draw the lowest lane first so V5 ends up on top.
   for (const lane of [...lanes].reverse()) {
-    if (lane.muted) continue;
+    // Visibility is `hidden`; `muted` is the audio flag and must not hide video.
+    if (lane.hidden) continue;
     for (const item of lane.items) {
       if (t < item.start || t > item.end) continue;
       opts.onBeforeDraw?.(item);
