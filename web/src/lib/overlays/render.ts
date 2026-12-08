@@ -6,6 +6,7 @@ import { drawShape, SHAPE_DEFAULT_COLOR } from './shapes';
 import { loadGif, frameIndexAt } from './gif';
 import { sampleKeyframes } from '../timeline/keyframes';
 import { blendOperation } from '../fx/blend';
+import { sampleLayerAnim } from '../fx/layerAnim';
 
 /** Draw a PiP frame sampled through its keyframes. Shared by export and preview.
  *  Caller is responsible for seeking `source` to the pip-local time. */
@@ -122,14 +123,39 @@ export async function drawOverlays(
       ctx.restore();
     }
 
+    // Layer in/out animation (entrance + mirrored exit).
+    const anim = overlay.anim && overlay.anim.kind !== 'none'
+      ? sampleLayerAnim(overlay.anim, t - overlay.start, Math.max(0.1, overlay.end - overlay.start))
+      : null;
     ctx.save();
-    ctx.translate(cx, cy);
+    ctx.translate(cx + (anim ? anim.dx * frameW : 0), cy + (anim ? anim.dy * frameH : 0));
+    if (anim && anim.rotate) ctx.rotate((anim.rotate * Math.PI) / 180);
     ctx.rotate((prot * Math.PI) / 180);
     if (overlay.flipH) ctx.scale(-1, 1);
-    ctx.globalAlpha = opacity;
+    if (anim && anim.scale !== 1) ctx.scale(anim.scale, anim.scale);
+    ctx.globalAlpha = opacity * (anim ? anim.alpha : 1);
     // Layer blend (Capify ships 16 modes on image/video layers).
     if (overlay.blendMode && overlay.blendMode !== 'normal') {
       ctx.globalCompositeOperation = blendOperation(overlay.blendMode);
+    }
+
+    if (anim && (anim.wipe < 1 || anim.blur > 0)) {
+      const half = size / 2 + base * 0.02;
+      if (anim.wipeFrom === 'centre') {
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(0.01, half * anim.wipe), 0, Math.PI * 2);
+        ctx.clip();
+      } else {
+        // Reveal from the named edge.
+        const w = half * 2 * (anim.wipeFrom === 'left' || anim.wipeFrom === 'right' ? anim.wipe : 1);
+        const h = half * 2 * (anim.wipeFrom === 'up' || anim.wipeFrom === 'down' ? anim.wipe : 1);
+        const x0 = anim.wipeFrom === 'right' ? half - w : -half;
+        const y0 = anim.wipeFrom === 'down' ? half - h : -half;
+        ctx.beginPath();
+        ctx.rect(x0, y0, w, h);
+        ctx.clip();
+      }
+      if (anim.blur > 0) ctx.filter = `blur(${(anim.blur * size).toFixed(1)}px)`;
     }
 
     if (overlay.kind === 'shape') {

@@ -16,6 +16,7 @@ import { buildCurveLut, applyColorGrade, hasColorGrade, defaultCurves, defaultHs
 import { decodeGifRaw, frameIndexAt } from '../src/lib/overlays/gif';
 import { parseCubeLut, trilinear, identityLut as makeIdentityLut, applyLutToImageData } from '../src/lib/fx/lut';
 import { registerLut, listLuts, clearLuts } from '../src/lib/fx/lutCache';
+import { LAYER_ANIMATIONS, sampleLayerAnim, layerAnimCss, NEUTRAL_ANIM } from '../src/lib/fx/layerAnim';
 import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
 import { sampleKeyframes, upsertKeyframe, removeKeyframe, hasPropertyKeyframes } from '../src/lib/timeline/keyframes';
 import { addPipClip, updatePipClip, removePipClip, addOverlayKeyframe, removeOverlayKeyframe } from '../src/lib/timeline/project';
@@ -970,6 +971,30 @@ ${Array.from({ length: 8 }, (_, i) => {
   ok('gradient shape can be changed to radial', updated.overlays[0].gradient?.shape === 'radial');
   const blended = updateOverlay(updated, 'ov-grad', { blendMode: 'screen' });
   ok('gradient layers accept blend modes', blended.overlays[0].blendMode === 'screen');
+}
+
+// 12) Layer in/out animations
+{
+  ok('22 layer animations offered', LAYER_ANIMATIONS.length === 22 && new Set(LAYER_ANIMATIONS.map((a) => a.id)).size === 22);
+  const len = 4;
+  const at = (kind: never, t: number) => sampleLayerAnim({ kind, duration: 0.6 } as never, t, len);
+  ok('none is neutral at every time', (() => {
+    const a = at('none', 0), b = at('none', 2);
+    return a.alpha === 1 && a.scale === 1 && b.alpha === 1 && b.scale === 1;
+  })());
+  ok('fade starts invisible and ends invisible', at('fade', 0).alpha === 0 && at('fade', 3.99).alpha < 0.02);
+  ok('fade is fully visible in the middle', Math.abs(at('fade', 2).alpha - 1) < 1e-9);
+  ok('zoomIn grows from 0.2 to 1', Math.abs(at('zoomIn', 0).scale - 0.2) < 1e-6 && Math.abs(at('zoomIn', 2).scale - 1) < 1e-6);
+  ok('slideLeft comes in from the left', at('slideLeft', 0).dx < -0.5 && at('slideLeft', 2).dx === 0);
+  ok('wipe reveals 0 -> 1', at('wipe', 0).wipe === 0 && at('wipe', 2).wipe === 1);
+  ok('iris opens from the centre', at('iris', 0).wipeFrom === 'centre');
+  ok('animations mirror on the way out', at('slideLeft', 3.99).dx < 0);
+  ok('duration is clamped to half the layer length', (() => {
+    const s = sampleLayerAnim({ kind: 'fade', duration: 10 } as never, 0, 4);
+    return s.alpha === 0 && sampleLayerAnim({ kind: 'fade', duration: 10 } as never, 2.1, 4).alpha > 0.99;
+  })());
+  ok('layerAnimCss emits a transform for scale', layerAnimCss({ ...NEUTRAL_ANIM, scale: 0.5 }).includes('scale('));
+  ok('layerAnimCss is empty when neutral', layerAnimCss(NEUTRAL_ANIM) === '');
 }
 
 console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} FAILURES`);

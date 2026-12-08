@@ -103,6 +103,7 @@ import { drawTextTemplate } from '../lib/text/renderTemplate';
 import { SPLIT_LAYOUTS, ensureSplit } from '../lib/fx/splitScreen';
 import { MOSAIC_STYLES, newMosaicRegion, activeMosaic, mosaicCss } from '../lib/fx/mosaic';
 import { BLEND_MODES, type BlendMode } from '../lib/fx/blend';
+import { LAYER_ANIMATIONS, type LayerAnimKind } from '../lib/fx/layerAnim';
 import { MOTION_FX, newMotionFx, activeMotionFx, sampleMotionFxStack, motionFxCss } from '../lib/fx/motionFx';
 import { CUTOUT_PRESETS, newCutout, cutoutBackdropCss, renderCutoutPreview } from '../lib/fx/cutout';
 import { STORY_PRESETS, storyFromPreset, buildStoryProject, storySummary, storyDuration, type StoryPlan } from '../lib/timeline/story';
@@ -1249,7 +1250,7 @@ export default function EditorView() {
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasOverlays, project.overlays, project.pip, project.textTemplate, selectedOverlayId, selectedPipId, playing, frameBox]);
+  }, [hasOverlays, project.overlays, project.pip, project.textTemplate, selectedOverlayId, selectedPipId, playing, frameBox, t]);
 
   useEffect(() => {
     for (const pip of project.pip ?? []) {
@@ -2763,6 +2764,26 @@ export default function EditorView() {
                   onSetEase={(kfId, ease) => mutateProject((p) => setKeyframeEase(p, 'overlay', ov.id, kfId, ease))}
                   onSetCurve={(kfId, curve) => mutateProject((p) => setKeyframeCurve(p, 'overlay', ov.id, kfId, curve))}
                 />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                  <span className="dim" style={{ fontSize: 9.5 }}>Anim</span>
+                  <select
+                    aria-label="Layer animation"
+                    value={ov.anim?.kind ?? 'none'}
+                    onChange={(e) => mutateProject((pr) => updateOverlay(pr, ov.id, {
+                      anim: { kind: e.target.value as LayerAnimKind, duration: ov.anim?.duration ?? 0.6 },
+                    }))}
+                    style={{ flex: 1, fontSize: 9.5, padding: '2px 4px', background: 'var(--panel)', color: 'var(--text)', border: '1px solid var(--border-strong)', borderRadius: 5 }}
+                  >
+                    {LAYER_ANIMATIONS.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
+                  </select>
+                  {ov.anim && ov.anim.kind !== 'none' && (
+                    <input type="number" min={0.1} max={3} step={0.1}
+                      value={ov.anim.duration}
+                      aria-label="Layer animation duration"
+                      onChange={(e) => mutateProject((pr) => updateOverlay(pr, ov.id, { anim: { kind: ov.anim!.kind, duration: Number(e.target.value) } }))}
+                      style={{ width: 42, fontSize: 9, padding: '1px 4px', background: 'var(--panel)', color: 'var(--text)', border: '1px solid var(--border-strong)', borderRadius: 5 }} />
+                  )}
+                </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
                   <span className="dim" style={{ fontSize: 9.5 }}>Blend</span>
                   <select

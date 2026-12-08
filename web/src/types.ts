@@ -364,6 +364,8 @@ export interface TimedOverlay {
   glow?: StickerGlow | null; // soft halo that follows the sticker (body-fx look)
   blendMode?: import('./lib/fx/blend').BlendMode; // layer blend (Capify: 16 modes)
   gradient?: GradientSettings; // gradient layers
+  /** Layer entrance/exit animation (Capify: 22 presets). */
+  anim?: import('./lib/fx/layerAnim').LayerAnim;
 }
 
 export interface PipClip {
