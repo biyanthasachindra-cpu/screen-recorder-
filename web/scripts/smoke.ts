@@ -19,6 +19,7 @@ import { registerLut, listLuts, clearLuts } from '../src/lib/fx/lutCache';
 import { LAYER_ANIMATIONS, sampleLayerAnim, layerAnimCss, NEUTRAL_ANIM } from '../src/lib/fx/layerAnim';
 import { formatBytes, probeBackendAgainst } from '../src/lib/media/backend';
 import { blobUrlToFile } from '../src/lib/media/toFile';
+import { cacheExport, listCachedExports, deleteCachedExport, pruneExports } from '../src/lib/export/cache';
 import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
 import { sampleKeyframes, upsertKeyframe, removeKeyframe, hasPropertyKeyframes } from '../src/lib/timeline/keyframes';
 import { addPipClip, updatePipClip, removePipClip, addOverlayKeyframe, removeOverlayKeyframe } from '../src/lib/timeline/project';
@@ -1036,6 +1037,19 @@ const pending: Promise<void>[] = [];
     ok('blobUrlToFile rejects empty input', (await blobUrlToFile(null, 'x')) === null);
   })());
 }
+
+pending.push((async () => {
+  // 15) Export cache contract. IndexedDB does not exist under Node, so this
+  // exercises the graceful-degradation path: the helpers must resolve to
+  // "not stored" rather than throwing, because a full or blocked cache must
+  // never turn a good export into a failure.
+  ok('cacheExport resolves false without IndexedDB', (await cacheExport({
+    blob: new Blob(['x']), name: 'a.mp4', extension: 'mp4', size: 1, width: 2, height: 2,
+  })) === false);
+  ok('listCachedExports resolves empty without IndexedDB', (await listCachedExports()).length === 0);
+  ok('deleteCachedExport resolves without IndexedDB', (await deleteCachedExport('nope').then(() => true)) === true);
+  ok('pruneExports resolves without IndexedDB', (await pruneExports(2).then(() => true)) === true);
+})());
 
 (async () => {
   for (const job of pending) await job;

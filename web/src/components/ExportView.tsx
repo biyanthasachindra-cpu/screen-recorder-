@@ -16,6 +16,13 @@ import {
 import { useStudio } from '../state/store';
 import { ASPECTS } from '../lib/frame/aspect';
 import { exportVideo, exportSrt, exportFmAbhayaSrt, exportVtt, exportTxt, type ExportProgress } from '../lib/export/exporter';
+import {
+  cacheExport,
+  listCachedExports,
+  deleteCachedExport,
+  pruneExports,
+  type CachedExport,
+} from '../lib/export/cache';
 import type { ExportSettings } from '../types';
 import { MUSIC_TRACKS, renderMusicTrack } from '../lib/audio/music';
 import { GEMINI_VOICES } from '../lib/audio/tts';
@@ -53,6 +60,10 @@ export default function ExportView() {
   const [progress, setProgress] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [result, setResult] = useState<{ url: string; name: string; size: number; extension: string; resolution: string } | null>(null);
+  // Whether the finished export also exists in IndexedDB for re-download.
+  const [cached, setCached] = useState<boolean | null>(null);
+  const [saved, setSaved] = useState<CachedExport[]>([]);
+  const [downloadNote, setDownloadNote] = useState<string | null>(null);
   const cancelRef = useRef({ cancelled: false });
   const [musicPreview, setMusicPreview] = useState(false);
   const [musicRendering, setMusicRendering] = useState(false);
@@ -96,6 +107,11 @@ export default function ExportView() {
     }
   };
 
+  // Load the durable copies so a reloaded tab can still download an old export.
+  useEffect(() => {
+    void listCachedExports().then(setSaved);
+  }, [phase]);
+
   if (!project.sourceUrl) {
     return (
       <div className="main-area" style={{ alignItems: 'center', justifyContent: 'center' }}>
@@ -108,6 +124,25 @@ export default function ExportView() {
       </div>
     );
   }
+
+  /**
+   * Start a download and watch it. A blob URL download gives no completion
+   * signal, so we surface the risk instead of pretending: if the file is not in
+   * the cache and the tab closes mid-download, the export is gone.
+   */
+  const downloadExport = () => {
+    if (!result) return;
+    setDownloadNote(
+      cached === false
+        ? 'Starting download. This build could not be cached, so keep this tab open until it finishes.'
+        : 'Starting download. A copy is saved here, so you can download it again if the connection drops.',
+    );
+  };
+
+  const removeSaved = async (id: string) => {
+    await deleteCachedExport(id);
+    setSaved(await listCachedExports());
+  };
 
   const runExport = async () => {
     cancelRef.current = { cancelled: false };
@@ -126,6 +161,23 @@ export default function ExportView() {
       const size = res.blob.size;
       const name = `${project.name.replace(/\s+/g, '-').toLowerCase() || 'framecast-export'}-${res.resolution.height}p.${res.extension}`;
       setResult({ url: res.url, name, size, extension: res.extension, resolution: `${res.resolution.width}×${res.resolution.height}` });
+      // Keep a durable copy so a dropped download or a closed tab does not mean
+      // re-rendering the whole timeline. Best-effort: never fails the export.
+      void cacheExport({
+        blob: res.blob,
+        name,
+        extension: res.extension,
+        size,
+        width: res.resolution.width,
+        height: res.resolution.height,
+      }).then(async (stored) => {
+        if (stored) {
+          setCached(true);
+          await pruneExports(6);
+        } else {
+          setCached(false);
+        }
+      });
       setPhase('done');
       toast('success', `Export finished — ${formatBytes(size)} ${res.extension.toUpperCase()}`);
     } catch (e: any) {
@@ -387,8 +439,13 @@ export default function ExportView() {
                   Prefix subtitles with “Speaker 1 / Speaker 2” (from offline diarisation)
                 </label>
               )}
+              {downloadNote && (
+                <p className="faint" style={{ fontSize: 9.5, marginTop: 8, lineHeight: 1.5 }} data-testid="download-note">
+                  {downloadNote}
+                </p>
+              )}
               <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-                <a className="btn btn-gold" href={result.url} download={result.name} style={{ flex: 1, justifyContent: 'center' }}>
+                <a className="btn btn-gold" href={result.url} download={result.name} onClick={downloadExport} style={{ flex: 1, justifyContent: 'center' }}>
                   <FileVideo size={16} /> Download {result.extension.toUpperCase()}
                 </a>
                 <button className="btn" onClick={() => exportSrt(project, 'primary', speakerLabels)} title="Unicode .srt subtitles">
@@ -403,6 +460,26 @@ export default function ExportView() {
                 <button className="btn btn-ghost" onClick={() => exportTxt(project, speakerLabels)} title="Plain-text transcript">
                   <FileDown size={16} /> TXT
                 </button>
+              </div>
+              {cached === false && (
+                <p className="faint" style={{ fontSize: 9.5, marginTop: 8, lineHeight: 1.5 }}>
+                  Browser storage is full or blocked, so this export exists only in this tab. Download it
+                  before closing.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Durable copies survive a reload, so a dropped download is recoverable. */}
+          {saved.length > 0 && (
+            <div className="panel" style={{ marginTop: 12, padding: 12 }} data-testid="saved-exports">
+              <div className="h2" style={{ fontSize: 11, marginBottom: 8 }}>
+                Saved on this device
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {saved.map((row) => (
+                  <SavedExportRow key={row.id} row={row} onRemove={() => void removeSaved(row.id)} />
+                ))}
               </div>
             </div>
           )}
@@ -461,6 +538,38 @@ function ExportToggle({ icon, label, hint, on, onToggle }: { icon: JSX.Element; 
         </div>
       </div>
       <button className="switch" data-on={on} onClick={onToggle} aria-pressed={on} aria-label={`Toggle ${label}`} />
+    </div>
+  );
+}
+
+/**
+ * One row in the saved-exports list. Builds its blob URL on demand and revokes
+ * it when unmounted, so a list of large videos does not leak object URLs.
+ */
+function SavedExportRow({ row, onRemove }: { row: CachedExport; onRemove: () => void }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const u = URL.createObjectURL(row.blob);
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [row.blob]);
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 10.5 }}>
+      <FileVideo size={13} style={{ flexShrink: 0, opacity: 0.7 }} />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.name}</div>
+        <div className="faint" style={{ fontSize: 9 }}>
+          {row.width}×{row.height} · {formatBytes(row.size)} · {new Date(row.createdAt).toLocaleString()}
+        </div>
+      </div>
+      {url && (
+        <a className="btn btn-sm" href={url} download={row.name} style={{ textDecoration: 'none', fontSize: 10 }}>
+          Download
+        </a>
+      )}
+      <button className="btn btn-sm btn-ghost" onClick={onRemove} aria-label={`Remove ${row.name}`} style={{ padding: '2px 6px' }}>
+        ×
+      </button>
     </div>
   );
 }
