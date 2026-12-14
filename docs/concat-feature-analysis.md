@@ -162,7 +162,7 @@ are in our architecture:
 | 8 | **Auto bitrate from resolution/fps** | **Built.** `autoBitrate` follows 5/8/16/40 Mbps at 720/1080/1440/4K, ×1.5 above 30 fps, ×0.7 HEVC, ×0.55 AV1, ×1.25 at 10-bit; a typed bitrate wins; the sheet shows and lets you move it. |
 | 9 | **Track lock** | **Built.** Lock icon on V1 and every extra lane; a locked V1 refuses drags and cuts with a notice. |
 | 10 | **Save video frame as PNG/JPG** | **Already existed.** Frame lane → click to download (`captureFrameNow`, `captureFrameAt`). |
-| 11 | **Merge selected clips** | **Not built.** Would need a real render to a new clip + cross-clip audio stitching; left out rather than faked. |
+| 11 | **Merge selected clips** | **Built as Join (the exact half).** Shift-click clips, then **Join**: contiguous pieces that share one file, one speed and run forward in that source collapse into one clip — no re-encode, undo restores the pieces. Cross-file merging would need per-clip sources in the exporter (not in this model), so a mixed selection is refused with a notice instead of faked. |
 | 12 | **Mask shapes** | **Built.** Added **Linear** and **Mirror** (a band with Thickness), **Invert**, and **Rotation** to the existing Circle/Ellipse/Rectangle/Triangle/Hexagon/Star/Heart; the shared path model is used by preview and export. |
 | 13 | **Autosave** | **Not applicable.** This editor has no project save/load at all (the project lives in memory), so there is nothing to autosave yet. |
 | 14 | **Keyboard shortcuts** | **Built.** `B` razor, `Q`/`W` cut left/right, `N` snap, `M` clip mute, `Space` play/pause, `←/→` one frame, `Home/End`. |
@@ -178,8 +178,8 @@ are in our architecture:
   device" unless the browser exposes those encoders (Chromium in this sandbox
   does not encode HEVC). The export raises a clear error instead of silently
   writing H.264. 10-bit is a request; MediaRecorder may still write 8-bit.
-- **Merge, autosave, voice cloning, multiple timelines and smart brush** are
-  recorded above as *not built*, not claimed.
+- **Cross-file merge, autosave, voice cloning, multiple timelines and smart
+  brush** are recorded above as *not built*, not claimed.
 - **Panel-layout / tab-level UI was not rebuilt**; this pass adds the timeline
   vocabulary, the keyframe curve editor, mask shapes, the meter, codec and
   bitrate handling, and audio detach — inside the existing panel layout.
@@ -187,8 +187,9 @@ are in our architecture:
 ## 6. Verification added
 
 - `scripts/smoke.ts` §20 (snap, cut left/right, razor, meter, bitrate,
-  envelope) and §21 (mask path: linear, mirror band width, rotation).
-- **471 smoke asserts pass.**
+  envelope), §21 (mask path: linear, mirror band width, rotation) and §22
+  (join: contiguous, gapped, mixed source, speed, reverse, three-in-a-row).
+- **481 smoke asserts pass.**
 - Browser proofs (headless Chromium): razor click splits a clip; `Q` cuts;
   lock refuses drags; snap toggle; detach makes an A-lane item and Reattach
   removes it; meter fill 14.9 % on a 440 Hz tone; keyframe curve editor renders

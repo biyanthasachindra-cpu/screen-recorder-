@@ -63,7 +63,7 @@ import {
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
-import { clipAtTime, clipDuration, repackClips, projectDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes, setOverlayGlow, addAdjustment, addMotionFx, updateMotionFx, removeMotionFx, clearMotionFx, addMosaicRegion, updateMosaicRegion, removeMosaicRegion, clearMosaic, setCutout, updateCutout, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot, updateSplit, setClipLut, updateClipLut } from '../lib/timeline/project';
+import { clipAtTime, clipDuration, repackClips, projectDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes, setOverlayGlow, addAdjustment, addMotionFx, updateMotionFx, removeMotionFx, clearMotionFx, addMosaicRegion, updateMosaicRegion, removeMosaicRegion, clearMosaic, setCutout, updateCutout, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot, updateSplit, setClipLut, updateClipLut, joinContiguousClips } from '../lib/timeline/project';
 import { moveClipByMode, trackGaps, mainTrackOf, editsRipple } from '../lib/timeline/mainTrack';
 import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
 import { CHROMA_PRESETS, CHROMA_DEFAULTS } from '../lib/fx/chromaKey';
@@ -510,6 +510,8 @@ export default function EditorView() {
   // Cut-left/right of the selected clip leaves a gap that the magnetic switch
   // decides whether to close, so the move/anchor is kept here.
   const [razorOn, setRazorOn] = useState(false);
+  // Shift-click adds clips to a selection so several can be joined.
+  const [clipSel, setClipSel] = useState<string[]>([]);
   const [snapOn, setSnapOn] = useState(true);
   const [snapBadge, setSnapBadge] = useState<string | null>(null);
   const [meterOn, setMeterOn] = useState(true);
@@ -618,6 +620,26 @@ export default function EditorView() {
     toast('success', `Cut at ${fmtTime(at)}`);
     e.stopPropagation();
   };
+  // Join the picked clips (Shift-click) into one. Contiguous only, and honest
+  // about anything that could not be joined.
+  const handleJoinClips = () => {
+    const ids = clipSel.length >= 2 ? clipSel : selectedClipId ? [selectedClipId] : [];
+    if (ids.length < 2) {
+      toast('warn', 'Shift-click two or more clips that sit back-to-back, then Join');
+      return;
+    }
+    mutateProject((p) => {
+      const res = joinContiguousClips(p, ids);
+      if (res.joined === 0) {
+        toast('warn', 'Nothing joined — clips must touch, share one file and one speed, and play forward');
+        return p;
+      }
+      toast('success', `Joined ${res.joined + 1} clips into one${res.skipped.length ? ` · ${res.skipped.length} left separate` : ''}`);
+      return res.project;
+    });
+    setClipSel([]);
+  };
+
   const toggleRazor = () => {
     const next = !razorOn;
     setRazorOn(next);
@@ -1473,12 +1495,19 @@ export default function EditorView() {
                   return (
                     <div
                       key={clip.id}
-                      className={`clip-block ${selected ? 'selected' : ''}`}
+                      className={`clip-block ${selected ? 'selected' : ''}${clipSel.includes(clip.id) ? ' multi-picked' : ''}`}
                       style={{ left, width }}
                       onPointerDown={(e) => onClipPointerDown(e, clip.id, 'move')}
                       onPointerMove={onClipPointerMove}
                       onPointerUp={onClipPointerUp}
-                      onClick={() => selectClip(clip.id)}
+                      onClick={(e) => {
+                        selectClip(clip.id);
+                        if (e.shiftKey) {
+                          setClipSel((prev) => (prev.includes(clip.id) ? prev.filter((x) => x !== clip.id) : [...prev, clip.id]));
+                        } else {
+                          setClipSel([clip.id]);
+                        }
+                      }}
                       role="button"
                       aria-label={`Clip ${clip.name}`}
                     >
@@ -4536,6 +4565,7 @@ export default function EditorView() {
               onClick={toggleRazor}
               title="Razor — click a clip to cut it on that frame (B)"
             ><Scissors size={13} /> Razor</button>
+            <button className="btn btn-sm btn-ghost" data-testid="join-clips" onClick={handleJoinClips} title="Join the picked clips (Shift-click) into one — exact, contiguous clips only">Join</button>
             <button className="btn btn-sm btn-ghost" data-testid="cut-left" onClick={() => handleCutSide('left')} title="Delete left — cut the clip from its start to the playhead (Q)">⇤ Left</button>
             <button className="btn btn-sm btn-ghost" data-testid="cut-right" onClick={() => handleCutSide('right')} title="Delete right — cut the clip from the playhead to its end (W)">Right ⇥</button>
             <button

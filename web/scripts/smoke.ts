@@ -43,6 +43,7 @@ import { detectBeats, beatInterval } from '../src/lib/audio/beat';
 import { cutPointsFromBeats } from '../src/lib/timeline/beatCut';
 import { createTemplate, slotAt as templateSlotAt } from '../src/lib/text/templates';
 import { setClipMask, setAudioEffects, updateTemplateSlot, setKeyframeEase, setKeyframeCurve } from '../src/lib/timeline/project';
+import { joinContiguousClips } from '../src/lib/timeline/project';
 import { addTrackItem, moveTrackItemToTrack, setTrackFlag, itemsAt, splitTrackItem, tracksDuration, videoTracksTopDown, defaultTracks, trackKind } from '../src/lib/timeline/tracks';
 import { SPLIT_LAYOUTS, splitRects } from '../src/lib/fx/splitScreen';
 import { newAdjustmentLayer, adjustmentFilterCss, adjustmentTint, activeAdjustments } from '../src/lib/fx/adjust';
@@ -1498,4 +1499,42 @@ pending.push((async () => {
     MASK_SHAPES.some((m) => m.id === 'linear') && MASK_SHAPES.some((m) => m.id === 'mirror'));
   ok('Linear and Mirror are described in the picker',
     MASK_SHAPES.find((m) => m.id === 'linear')?.hint?.includes('straight line') === true);
+}
+
+// 22) Join contiguous clips — the exact half of a merge
+{
+  // Two pieces from one split: they touch, share source and speed, forward.
+  const base = emptyProject('join');
+  let p = { ...base, sourceUrl: 'blob:x', duration: 4 };
+  const mkClip = (id: string, tl: number, ss: number, se: number) => ({
+    id, name: id, sourceUrl: 'blob:x', sourceStart: ss, sourceEnd: se, timelineStart: tl,
+  });
+  p = { ...p, clips: [mkClip('a', 0, 0, 2), mkClip('b', 2, 2, 4)] } as typeof p;
+  const res = joinContiguousClips(p, ['a', 'b']);
+  ok('contiguous pieces join into one', res.joined === 1 && res.project.clips.length === 1, `joined=${res.joined}, clips=${res.project.clips.length}`);
+  ok('the joined clip keeps the whole source span', res.project.clips[0].sourceStart === 0 && res.project.clips[0].sourceEnd === 4);
+  ok('the joined clip keeps the first piece’s position', res.project.clips[0].timelineStart === 0);
+  ok('the joined clip is as long as both pieces', Number(clipDuration(res.project.clips[0]).toFixed(3)) === 4);
+
+  // A gap between them means they cannot join.
+  const gapped = { ...p, clips: [mkClip('a', 0, 0, 2), mkClip('b', 2.5, 2, 4)] } as typeof p;
+  ok('a gap stops the join', joinContiguousClips(gapped, ['a', 'b']).joined === 0);
+
+  // Different files never join.
+  const mixed = { ...p, clips: [mkClip('a', 0, 0, 2), { ...mkClip('b', 2, 2, 4), sourceUrl: 'blob:y' }] } as typeof p;
+  ok('different files do not join', joinContiguousClips(mixed, ['a', 'b']).joined === 0);
+
+  // Different speed never joins.
+  const speed = { ...p, clips: [mkClip('a', 0, 0, 2), { ...mkClip('b', 2, 2, 4), speed: 2 }] } as typeof p;
+  ok('a speed change stops the join', joinContiguousClips(speed, ['a', 'b']).joined === 0);
+
+  // A reverse clip never joins.
+  const rev = { ...p, clips: [mkClip('a', 0, 0, 2), { ...mkClip('b', 2, 2, 4), reverse: true }] } as typeof p;
+  ok('a reversed clip does not join', joinContiguousClips(rev, ['a', 'b']).joined === 0);
+
+  // Three in a row: one join event removes two pieces.
+  const three = { ...p, clips: [mkClip('a', 0, 0, 1), mkClip('b', 1, 1, 2), mkClip('c', 2, 2, 3)] } as typeof p;
+  const r3 = joinContiguousClips(three, ['a', 'b', 'c']);
+  ok('three touching pieces collapse to one', r3.joined === 2 && r3.project.clips.length === 1, `joined=${r3.joined}`);
+  ok('a lone clip is refused', joinContiguousClips(p, ['a']).joined === 0);
 }

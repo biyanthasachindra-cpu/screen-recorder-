@@ -922,3 +922,67 @@ export function setOverlayGlow(project: Project, overlayId: string, glow: Sticke
     overlays: project.overlays.map((o) => (o.id === overlayId ? { ...o, glow } : o)),
   };
 }
+
+/**
+ * Join selected clips that sit back-to-back in time, share one source and one
+ * speed, and continue forward in that source into a single clip. This is the
+ * exact half of a "merge": nothing is re-encoded, the picture plays
+ * identically, and undo restores the pieces. Anything that does not qualify
+ * (a gap, a different file, a speed change, a reverse/freeze clip) is left
+ * untouched and reported in `skipped`.
+ *
+ * The merge is position-neutral: the joined clip keeps the first piece's
+ * timeline start and the first piece's span, so clips elsewhere do not move.
+ */
+export function joinContiguousClips(
+  project: Project,
+  clipIds: string[],
+): { project: Project; joined: number; skipped: string[] } {
+  const wanted = new Set(clipIds);
+  const selected = project.clips
+    .filter((c) => wanted.has(c.id))
+    .sort((a, b) => a.timelineStart - b.timelineStart);
+  if (selected.length < 2) return { project, joined: 0, skipped: clipIds.slice() };
+
+  const canJoin = (a: VideoClip, b: VideoClip): boolean => {
+    const rateA = a.speed ?? 1;
+    const durA = clipDuration(a);
+    const sameSource = (a.sourceUrl ?? '') === (b.sourceUrl ?? '');
+    const sameSpeed = (a.speed ?? 1) === (b.speed ?? 1);
+    const contiguous = Math.abs(a.timelineStart + durA - b.timelineStart) < 0.02;
+    const forward = Math.abs(a.sourceStart + durA * rateA - b.sourceStart) < 0.05;
+    const plain = !a.freezeAt && !a.reverse && !b.freezeAt && !b.reverse && !a.speedCurve && !b.speedCurve;
+    return sameSource && sameSpeed && contiguous && forward && plain;
+  };
+
+  // Walk the selection in order, growing a run while the next piece still joins.
+  const collapsed: VideoClip[] = []; // the surviving merged clips, by id of the first piece
+  const removed = new Set<string>(); // ids folded into an earlier clip
+  const keptIds = new Set<string>();
+  const skipped: string[] = [];
+  for (const clip of selected) {
+    const prev = collapsed[collapsed.length - 1];
+    if (prev && canJoin(prev, clip)) {
+      // Grow the previous clip over this piece and drop this piece.
+      const grown: VideoClip = { ...prev, sourceEnd: Math.max(prev.sourceEnd, clip.sourceEnd) };
+      collapsed[collapsed.length - 1] = grown;
+      removed.add(clip.id);
+      keptIds.add(prev.id);
+      continue;
+    }
+    if (prev) skipped.push(prev.id);
+    collapsed.push({ ...clip });
+    keptIds.add(clip.id);
+  }
+  if (removed.size === 0) return { project, joined: 0, skipped: [...new Set(skipped)] };
+
+  const mergedById = new Map(collapsed.map((c) => [c.id, c]));
+  const clips = project.clips
+    .filter((c) => !removed.has(c.id))
+    .map((c) => mergedById.get(c.id) ?? c);
+  return {
+    project: { ...project, clips, duration: projectDuration(clips) },
+    joined: removed.size,
+    skipped: [...new Set(skipped)],
+  };
+}
