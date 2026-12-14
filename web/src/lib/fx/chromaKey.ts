@@ -11,6 +11,7 @@ export const CHROMA_DEFAULTS: ChromaKeySettings = {
   strength: 0.4,
   feather: 0.35,
   shadow: 0.3,
+  spill: 0.6,
 };
 
 export const CHROMA_PRESETS: { id: string; label: string; color: string }[] = [
@@ -44,6 +45,9 @@ export function applyChromaKey(img: ImageData, key: ChromaKeySettings): void {
   const strength = clamp01(key.strength);
   const feather = clamp01(key.feather);
   const shadow = clamp01(key.shadow);
+  // Spill suppression: a light despill always runs (0.15) and this scales it.
+  const spill = key.spill == null ? 0.6 : clamp01(key.spill);
+  const spillKill = 0.15 + spill * 0.78;
 
   const cut = 0.08 + 0.52 * strength;        // distance under which pixels key out
   const band = 0.015 + 0.26 * feather;       // soft edge width above the cut
@@ -68,14 +72,16 @@ export function applyChromaKey(img: ImageData, key: ChromaKeySettings): void {
       alpha = Math.max(alpha, Math.round(keep * 255));
     }
 
-    // Despill: clamp the key's dominant channel near the key edge
+    // Despill: pull the key's dominant channel down toward the other two on
+    // kept pixels near the edge. Spill 0 leaves a light despill in place; 1
+    // clamps almost completely.
     if (alpha < 255 && d < cut + band + 0.12 && keyDomMax > 40) {
       const domIdx = keyDom === 'g' ? i + 1 : keyDom === 'b' ? i + 2 : i;
       const o1 = keyDom === 'r' ? data[i + 1] : data[i];   // one of the non-dominant channels
       const o2 = keyDom === 'b' ? data[i + 1] : data[i + 2]; // the other non-dominant channel
       const limit = (o1 + o2) / 2 + 12;
       const v = data[domIdx];
-      if (v > limit) data[domIdx] = Math.round(limit + (v - limit) * 0.15);
+      if (v > limit) data[domIdx] = Math.round(limit + (v - limit) * (1 - spillKill));
     }
 
     data[i + 3] = alpha;

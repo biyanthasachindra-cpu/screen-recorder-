@@ -4444,22 +4444,27 @@ export default function EditorView() {
                 { key: 'strength' as const, label: 'Strength' },
                 { key: 'feather' as const, label: 'Feather' },
                 { key: 'shadow' as const, label: 'Shadow' },
-              ]).map(({ key, label }) => (
-                <div key={key} style={{ display: 'grid', gridTemplateColumns: '56px 1fr 34px', gap: 8, alignItems: 'center' }}>
-                  <span className="dim" style={{ fontSize: 10.5 }}>{label}</span>
-                  <input
-                    type="range" min={0} max={1} step={0.01}
-                    value={selectedClip.chromaKey![key]}
-                    onChange={(e) => selectedClipId && mutateProject((p) => setChromaKey(p, selectedClipId, { [key]: Number(e.target.value) }))}
-                    aria-label={label}
-                  />
-                  <span style={{ fontSize: 10, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Math.round(selectedClip.chromaKey![key] * 100)}</span>
-                </div>
-              ))}
+                { key: 'spill' as const, label: 'Spill' },
+              ]).map(({ key, label }) => {
+                const value = key === 'spill' ? (selectedClip.chromaKey!.spill ?? 0.6) : selectedClip.chromaKey![key];
+                return (
+                  <div key={key} style={{ display: 'grid', gridTemplateColumns: '56px 1fr 34px', gap: 8, alignItems: 'center' }}>
+                    <span className="dim" style={{ fontSize: 10.5 }}>{label}</span>
+                    <input
+                      type="range" min={0} max={1} step={0.01}
+                      data-testid={`chroma-${key}`}
+                      value={value}
+                      onChange={(e) => selectedClipId && mutateProject((p) => setChromaKey(p, selectedClipId, { [key]: Number(e.target.value) }))}
+                      aria-label={label}
+                    />
+                    <span style={{ fontSize: 10, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Math.round(value * 100)}</span>
+                  </div>
+                );
+              })}
               <button className="btn btn-sm btn-ghost" onClick={() => selectedClipId && mutateProject((p) => setChromaKey(p, selectedClipId, null))}>Remove chroma key</button>
             </div>
           )}
-          <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>Per-pixel keyer (RGB distance + despill) applied at export — preview shows props only. Strength widens the keyed range, Feather softens the edge, Shadow retains dark floor shadows. Heavy on 4K sources.</p>
+          <p className="faint" style={{ fontSize: 9.5, marginTop: 6, lineHeight: 1.45 }}>Per-pixel keyer (RGB distance + despill) applied at export — preview shows props only. Strength widens the keyed range, Feather softens the edge, Shadow retains dark floor shadows, Spill pulls the green/blue fringe off edges. Heavy on 4K sources.</p>
         </div>
 
         {/* Transitions */}

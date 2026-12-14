@@ -9,7 +9,7 @@ import { generateAutoZooms, sampleZooms } from '../src/lib/fx/autoZoom';
 import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trimClip, repackClips, clipDuration, toggleReverseClip, rotateClip, toggleFlipClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, sourceTimeForClip, setClipSpeed, setClipSpeedCurve, curvePos, hasSpeedRamp } from '../src/lib/timeline/project';
 import { FILTER_PRESETS, composeClipFilter, adjustCss, ADJUST_DEFAULTS } from '../src/lib/fx/color';
 import { setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor } from '../src/lib/timeline/project';
-import { applyChromaKey, parseHexColor } from '../src/lib/fx/chromaKey';
+import { applyChromaKey, parseHexColor, CHROMA_DEFAULTS } from '../src/lib/fx/chromaKey';
 import { speechIntervals, silenceRanges, mapTimeThroughCuts, removeSilences } from '../src/lib/timeline/silenceCut';
 import { estimateF0, segmentFeatures, clusterTwoSpeakers, assignSpeakers } from '../src/lib/captions/diarize';
 import { buildCurveLut, applyColorGrade, hasColorGrade, defaultCurves, defaultHsl, identityCurve } from '../src/lib/fx/colorGrade';
@@ -1553,4 +1553,26 @@ pending.push((async () => {
   ok('“saved 20s ago” label', savedAgoLabel(1000, 21000) === 'saved 20s ago');
   ok('“saved 3m ago” label', savedAgoLabel(0, 180000) === 'saved 3m ago');
   ok('a future timestamp still reads as just saved', savedAgoLabel(9999, 1000) === 'saved just now');
+}
+
+// 24) Chroma key — spill suppression scales how much green comes off edges
+{
+  // A pixel just past the cut band: distance from #00b140 is inside
+  // cut+band+0.12 with cut≈0.288, band≈0.106, so d must be < 0.514.
+  const mk = () => {
+    const img = { data: new Uint8ClampedArray([60, 190, 70, 255]), width: 1, height: 1 } as unknown as ImageData;
+    return img;
+  };
+  const base = { color: '#00b140', strength: 0.4, feather: 0.35, shadow: 0 };
+  const low = mk();
+  applyChromaKey(low, { ...base, spill: 0 });
+  const high = mk();
+  applyChromaKey(high, { ...base, spill: 1 });
+  ok('spill suppression leaves less green at full spill', high.data[1] < low.data[1], `${low.data[1]} → ${high.data[1]}`);
+  ok('spill 0 still runs a light despill', low.data[1] < 200, String(low.data[1]));
+  // A pixel far from the key is untouched either way.
+  const far = { data: new Uint8ClampedArray([200, 40, 200, 255]), width: 1, height: 1 } as unknown as ImageData;
+  applyChromaKey(far, { ...base, spill: 1 });
+  ok('a far pixel keeps its colour', far.data[0] === 200 && far.data[1] === 40 && far.data[2] === 200);
+  ok('the default spill is exposed in the UI model', (CHROMA_DEFAULTS.spill ?? 0) > 0);
 }

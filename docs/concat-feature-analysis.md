@@ -171,6 +171,7 @@ are in our architecture:
 | 17 | **Voice cloning** / larger TTS | **Not built.** |
 | 18 | **Several timelines per project** | **Not built.** |
 | 19 | **Smart brush** background removal | **Not built.** |
+| 20 | **Chroma key Spill** (Concat's four knobs) | **Built.** Added the missing **Spill** slider (0..1) to the existing keyer; strength/feather/shadow already existed. Spill scales the despill on kept edge pixels (0 leaves a light despill, 1 clamps almost completely). |
 
 ## 5. Honest limits of this pass
 
@@ -191,8 +192,9 @@ are in our architecture:
 - `scripts/smoke.ts` §20 (snap, cut left/right, razor, meter, bitrate,
   envelope), §21 (mask path: linear, mirror band width, rotation) and §22
   (join: contiguous, gapped, mixed source, speed, reverse, three-in-a-row) and
-  §23 (autosave guards + the saved-ago label).
-- **489 smoke asserts pass.**
+  §23 (autosave guards + the saved-ago label) and §24 (chroma spill scales
+  despill, far pixels untouched).
+- **493 smoke asserts pass.**
 - Browser proofs (headless Chromium): razor click splits a clip; `Q` cuts;
   lock refuses drags; snap toggle; detach makes an A-lane item and Reattach
   removes it; meter fill 14.9 % on a 440 Hz tone; keyframe curve editor renders

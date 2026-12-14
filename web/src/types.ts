@@ -96,6 +96,9 @@ export interface ChromaKeySettings {
   strength: number; // 0..1 — how far from the key colour pixels are removed
   feather: number; // 0..1 — softness of the removal edge
   shadow: number; // 0..1 — retain dark foreground-cast shadows near the floor
+  /** 0..1 — how strongly the key colour's fringe is pulled off hair and edges.
+   *  The keyer always does a light despill; this scales how much is removed. */
+  spill?: number;
 }
 
 export interface ClipAdjust {
