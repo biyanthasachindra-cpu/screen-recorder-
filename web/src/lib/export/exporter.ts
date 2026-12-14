@@ -66,6 +66,44 @@ const RESOLUTION_MAP: Record<string, { w: number; h: number; bitrate: number }> 
   '2160': { w: 3840, h: 2160, bitrate: 45_000_000 },
 };
 
+/**
+ * Codec-specific MIME candidates. The browser build records through
+ * MediaRecorder, so a codec the browser cannot encode reads as unavailable
+ * rather than being silently swapped for another one.
+ */
+export function codecCandidates(codec: ExportSettings['codec'], container: ExportSettings['container']): { mime: string; ext: 'mp4' | 'webm'; codec: string }[] {
+  const out: { mime: string; ext: 'mp4' | 'webm'; codec: string }[] = [];
+  const mp4 = container !== 'webm';
+  const webm = container !== 'mp4';
+  if (codec === 'h264' || !codec) {
+    if (mp4) {
+      out.push({ mime: 'video/mp4;codecs=avc1.640028', ext: 'mp4', codec: 'H.264' });
+      out.push({ mime: 'video/mp4;codecs=avc1.42E01E', ext: 'mp4', codec: 'H.264' });
+      out.push({ mime: 'video/mp4', ext: 'mp4', codec: 'H.264' });
+    }
+    if (webm) out.push({ mime: 'video/webm;codecs=vp9', ext: 'webm', codec: 'VP9' });
+    return out;
+  }
+  if (codec === 'hevc') {
+    if (mp4) {
+      out.push({ mime: 'video/mp4;codecs=hvc1.1.6.L93.B0', ext: 'mp4', codec: 'HEVC' });
+      out.push({ mime: 'video/mp4;codecs=hev1.1.6.L93.B0', ext: 'mp4', codec: 'HEVC' });
+    }
+    return out;
+  }
+  // AV1
+  if (mp4) out.push({ mime: 'video/mp4;codecs=av01.0.05M.08', ext: 'mp4', codec: 'AV1' });
+  if (webm) out.push({ mime: 'video/webm;codecs=av01.0.05M.08', ext: 'webm', codec: 'AV1' });
+  return out;
+}
+
+/** Whether this browser can record a given codec at all. */
+export function codecSupported(codec: ExportSettings['codec']): boolean {
+  if (typeof MediaRecorder === 'undefined') return false;
+  if (!codec || codec === 'h264') return true; // h264 falls back to VP9 below
+  return codecCandidates(codec, 'auto').some((c) => MediaRecorder.isTypeSupported(c.mime));
+}
+
 function pickMimeType(container: ExportSettings['container']): { mime: string; ext: 'mp4' | 'webm' } {
   const mp4Candidates = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1.42E01E', 'video/mp4'];
   const webmCandidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
@@ -261,13 +299,23 @@ export async function exportVideo(
     }
   }
 
-  const { mime, ext } = pickMimeType(settings.container);
+  // A codec the browser cannot encode must fail loudly rather than be swapped
+  // for another one — the sheet already says which ones are unavailable.
+  const codecPick = codecCandidates(settings.codec, settings.container).find((c) => MediaRecorder.isTypeSupported(c.mime));
+  if (settings.codec && settings.codec !== 'h264' && !codecPick) {
+    throw new Error(`${settings.codec.toUpperCase()} encoding is not available in this browser — choose H.264 or export WebM.`);
+  }
+  const { mime, ext } = codecPick && settings.codec && settings.codec !== 'h264'
+    ? { mime: codecPick.mime, ext: codecPick.ext }
+    : pickMimeType(settings.container);
+  // A bitrate the user typed wins; otherwise the resolution/fps guidance.
+  const chosenBitrate = settings.bitrate && settings.bitrate > 0 ? settings.bitrate : bitrate;
   const canvasStream = canvas.captureStream(settings.fps);
   const combined = new MediaStream([
     ...canvasStream.getVideoTracks(),
     ...mediaDest.stream.getAudioTracks(),
   ]);
-  const recorder = new MediaRecorder(combined, { mimeType: mime, videoBitsPerSecond: bitrate });
+  const recorder = new MediaRecorder(combined, { mimeType: mime, videoBitsPerSecond: chosenBitrate });
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (e) => {
     if (e.data && e.data.size) chunks.push(e.data);
@@ -366,6 +414,8 @@ export async function exportVideo(
     captionTiming: captionTimingRef,
     onProgress,
     signal,
+    programGain: gain,
+    programIsProcessed: Boolean(processed),
   });
 
   sourceVideo.pause();
@@ -393,6 +443,10 @@ interface RenderTimelineArgs {
   project: Project;
   settings: ExportSettings;
   sourceVideo: HTMLVideoElement;
+  /** Master gain node the program audio runs through (clip mute/volume). */
+  programGain?: GainNode;
+  /** True when the prepared processed buffer replaced the element's sound. */
+  programIsProcessed?: boolean;
   ctx: CanvasRenderingContext2D;
   width: number;
   height: number;
@@ -432,6 +486,8 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
     captionTiming = 'word',
     onProgress,
     signal,
+    programGain,
+    programIsProcessed,
   } = args;
 
   /**
@@ -572,6 +628,15 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
 
     // Position the source at the in-point of this clip, honoring speed
     await seekVideo(sourceVideo, clip.sourceStart);
+    // Clip-level sound: a muted clip (Detach audio, or M) is silent; a clip
+    // with volume set mixes at that level. The fade-out ramp already scheduled
+    // on `gain` is kept by scaling on top of it.
+    const clipVolume = clip.muted ? 0 : Math.max(0, Math.min(2, clip.volume ?? 1));
+    const baseGain = project.tracks?.find((tr) => tr.id === 'V1')?.muted ? 0 : 1;
+    if (programGain && !programIsProcessed) {
+      programGain.gain.cancelScheduledValues(audioCtx.currentTime);
+      programGain.gain.setValueAtTime(baseGain * clipVolume, audioCtx.currentTime);
+    }
     sourceVideo.playbackRate = clip.speed ?? 1;
     try {
       (sourceVideo as HTMLVideoElement & { preservesPitch: boolean }).preservesPitch = true;

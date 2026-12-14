@@ -528,6 +528,18 @@ function mutateKeyframe(
     : { ...project, pip: (project.pip ?? []).map(apply) };
 }
 
+/** Move a keyframe along time. Dopesheet dragging retimes through here. */
+export function retimeKeyframe(
+  project: Project,
+  kind: 'overlay' | 'pip',
+  ownerId: string,
+  kfId: string,
+  at: number,
+): Project {
+  const safe = Math.max(0, at);
+  return mutateKeyframe(project, kind, ownerId, kfId, (k) => ({ ...k, at: Math.round(safe * 1000) / 1000 }));
+}
+
 export function setKeyframeEase(
   project: Project,
   kind: 'overlay' | 'pip',

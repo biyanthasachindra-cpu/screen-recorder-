@@ -59,11 +59,12 @@ import {
   ScanLine,
   ScissorsLineDashed,
   BookOpen,
+  Lock,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
-import { clipAtTime, clipDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes, setOverlayGlow, addAdjustment, addMotionFx, updateMotionFx, removeMotionFx, clearMotionFx, addMosaicRegion, updateMosaicRegion, removeMosaicRegion, clearMosaic, setCutout, updateCutout, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot, updateSplit, setClipLut, updateClipLut } from '../lib/timeline/project';
-import { moveClipByMode, trackGaps, mainTrackOf } from '../lib/timeline/mainTrack';
+import { clipAtTime, clipDuration, repackClips, projectDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes, setOverlayGlow, addAdjustment, addMotionFx, updateMotionFx, removeMotionFx, clearMotionFx, addMosaicRegion, updateMosaicRegion, removeMosaicRegion, clearMosaic, setCutout, updateCutout, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot, updateSplit, setClipLut, updateClipLut } from '../lib/timeline/project';
+import { moveClipByMode, trackGaps, mainTrackOf, editsRipple } from '../lib/timeline/mainTrack';
 import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
 import { CHROMA_PRESETS, CHROMA_DEFAULTS } from '../lib/fx/chromaKey';
 import { HSL_CHANNELS, identityCurve, hasColorGrade, applyColorGrade, isHslNeutral } from '../lib/fx/colorGrade';
@@ -81,6 +82,7 @@ import { drawCursor, hasCursor } from '../lib/fx/cursor';
 import { frameBitmap, frameIndexAt, getInterpolatedClip, interpolationIsCurrent, interpolateClip, resolveTargetFps, clearInterpolatedClip, clearFrameCache, detectSourceFps } from '../lib/fx/frameInterp';
 import { sampleKeyframes, hasPropertyKeyframes } from '../lib/timeline/keyframes';
 import KeyframePanel from './KeyframePanel';
+import KeyframeCurves from './KeyframeCurves';
 import { CaptionStack } from './CaptionPreview';
 import { ALL_CAPTION_STYLES as CAPTION_STYLES, STYLE_CATEGORIES } from '../lib/captions/styles';
 import { cssFontStack } from '../lib/captions/fonts';
@@ -104,7 +106,7 @@ import { VOICE_EFFECTS, processClipAudio, audioEffectsActive, audioEffectsKey } 
 import { detectBeats } from '../lib/audio/beat';
 import { autoCutToBeats, DEFAULT_BEAT_CUT } from '../lib/timeline/beatCut';
 import { TEMPLATE_LIBRARY, createTemplate, defaultSlotText } from '../lib/text/templates';
-import { setClipMask, setClipStabilization, setClipFlow, setReframeFocus, setReframeFocusMap, setTextTemplate, updateTemplateSlot, setAudioEffects, setKeyframeEase, setKeyframeCurve } from '../lib/timeline/project';
+import { setClipMask, setClipStabilization, setClipFlow, setReframeFocus, setReframeFocusMap, setTextTemplate, updateTemplateSlot, setAudioEffects, setKeyframeEase, setKeyframeCurve, retimeKeyframe } from '../lib/timeline/project';
 import { drawTextTemplate } from '../lib/text/renderTemplate';
 import { SPLIT_LAYOUTS, ensureSplit } from '../lib/fx/splitScreen';
 import { MOSAIC_STYLES, newMosaicRegion, activeMosaic, mosaicCss } from '../lib/fx/mosaic';
@@ -115,6 +117,10 @@ import { CUTOUT_PRESETS, newCutout, cutoutBackdropCss, renderCutoutPreview } fro
 import { STORY_PRESETS, storyFromPreset, buildStoryProject, storySummary, storyDuration, type StoryPlan } from '../lib/timeline/story';
 import { newAdjustmentLayer, stackedAdjustmentFilter, adjustmentTint, adjustmentGlow, activeAdjustments } from '../lib/fx/adjust';
 import { ensureTracks, defaultTracks, addTrackItem, removeTrackItem, updateTrackItem, setTrackFlag, moveTrackItemToTrack, trackKind } from '../lib/timeline/tracks';
+import {
+  collectSnapEdges, snapStart, snapTime, levelEnvelope, envelopeAt, meterBand, decayMeter,
+  cutItemAt, razorTarget,
+} from '../lib/timeline/edit';
 
 const SPEED_CURVES: { id: import('../types').SpeedCurveId; label: string }[] = [
   { id: 'none', label: 'None' },
@@ -501,6 +507,14 @@ export default function EditorView() {
   const rafRef = useRef(0);
   const lastTsRef = useRef(0);
   const dragState = useRef<{ mode: 'move' | 'trim-left' | 'trim-right'; clipId: string; startX: number; origin: number; moved: boolean } | null>(null);
+  // Cut-left/right of the selected clip leaves a gap that the magnetic switch
+  // decides whether to close, so the move/anchor is kept here.
+  const [razorOn, setRazorOn] = useState(false);
+  const [snapOn, setSnapOn] = useState(true);
+  const [snapBadge, setSnapBadge] = useState<string | null>(null);
+  const [meterOn, setMeterOn] = useState(true);
+  const [meterEnv, setMeterEnv] = useState<import('../lib/timeline/edit').LevelBucket[]>([]);
+
   const clipIndexRef = useRef(0);
 
   const selectedClip = selectedClipId ? project.clips.find((c) => c.id === selectedClipId) ?? null : null;
@@ -549,6 +563,242 @@ export default function EditorView() {
     }
     mutateProject((p) => (side === 'before' ? deleteClipBeforePlayhead(p, selectedClip.id, tRef.current) : deleteClipAfterPlayhead(p, selectedClip.id, tRef.current)));
     toast('success', side === 'before' ? 'Deleted selected clip content before the playhead' : 'Deleted selected clip content after the playhead');
+  };
+
+  // ── Cut left / cut right (Q / W) with the magnetic-timeline rule ────────
+  // The clip under the playhead (or the selection when it is over one) loses
+  // everything before or after the playhead. In Quick mode the clip list is
+  // repacked so the gap closes; in Pro mode the cut leaves a real gap.
+  const handleCutSide = (side: 'left' | 'right') => {
+    const at = tRef.current;
+    const target =
+      selectedClip && at > selectedClip.timelineStart + 0.02 && at < selectedClip.timelineStart + clipDuration(selectedClip) - 0.02
+        ? selectedClip
+        : (project.clips.find((c) => at > c.timelineStart + 0.02 && at < c.timelineStart + clipDuration(c) - 0.02) ?? null);
+    if (!target) {
+      toast('warn', 'Put the playhead inside a clip to cut left or right');
+      return;
+    }
+    const res = cutItemAt(
+      { id: target.id, start: target.timelineStart, end: target.timelineStart + clipDuration(target), sourceStart: target.sourceStart, speed: target.speed ?? 1 },
+      at,
+      side,
+    );
+    if (!res) {
+      toast('warn', 'The playhead is on the clip edge — nothing to cut');
+      return;
+    }
+    mutateProject((p) => {
+      const clips = p.clips.map((c) => {
+        if (c.id !== target.id) return c;
+        if (side === 'left') return { ...c, sourceStart: res.sourceStart, sourceEnd: c.sourceEnd };
+        return { ...c, sourceEnd: res.sourceStart + (res.end - res.start) * (c.speed ?? 1) };
+      });
+      // Quick mode repacks (gap closes); Pro mode keeps the cut position so a
+      // gap is visible and editable.
+      const nextClips = editsRipple(p) ? repackClips(clips) : clips;
+      return { ...p, clips: nextClips, duration: projectDuration(nextClips) };
+    });
+    toast('success', side === 'left' ? 'Deleted everything before the playhead' : 'Deleted everything after the playhead');
+  };
+
+  // ── Razor (B) ────────────────────────────────────────────────────────────
+  const razorClick = (e: React.MouseEvent) => {
+    if (!razorOn) return;
+    const lane = (e.target as HTMLElement).closest('.track-lane') as HTMLElement | null;
+    if (!lane) return;
+    const rect = lane.getBoundingClientRect();
+    const at = (e.clientX - rect.left) / pxPerSec;
+    const hit = razorTarget(project.clips.map((c) => ({ ...c, start: c.timelineStart, end: c.timelineStart + clipDuration(c) })), at);
+    if (!hit) {
+      toast('warn', 'Click inside a clip to cut it');
+      return;
+    }
+    splitAtTime(at);
+    toast('success', `Cut at ${fmtTime(at)}`);
+    e.stopPropagation();
+  };
+  const toggleRazor = () => {
+    const next = !razorOn;
+    setRazorOn(next);
+    toast('info', next ? 'Razor on — click a clip to cut it on that frame' : 'Razor off');
+  };
+
+  // ── Snap (N) ─────────────────────────────────────────────────────────────
+  const snapEdges = () =>
+    collectSnapEdges({
+      playhead: tRef.current,
+      duration: project.duration,
+      markers,
+      clipEdges: project.clips.map((c) => ({ start: c.timelineStart, end: c.timelineStart + clipDuration(c) })),
+      items: (project.tracks ?? []).flatMap((tr) => tr.items.map((i) => ({ id: i.id, start: i.start, end: i.end }))),
+    });
+  const snapThreshold = () => 8 / pxPerSec;
+
+  // ── Level meter feed ─────────────────────────────────────────────────────
+  // The meter is driven from the raw recording's PCM (decoded once and cached),
+  // so it is live without depending on the video element routing its sound
+  // through Web Audio (which would break the element's own output).
+  const meterSourceRef = useRef<{ url: string; env: ReturnType<typeof levelEnvelope>; channels: 1 | 2 } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const url = project.sourceUrl;
+    if (!url || meterSourceRef.current?.url === url) return;
+    setMeterEnv([]);
+    setMeterLevels({ left: 0, right: 0 });
+    const ctx = getSharedAudioContext();
+    void (async () => {
+      try {
+        const res = await fetch(url);
+        const buf = await ctx.decodeAudioData(await res.arrayBuffer());
+        if (cancelled) return;
+        const channels: 1 | 2 = buf.numberOfChannels > 1 ? 2 : 1;
+        const l = buf.getChannelData(0);
+        const r = channels === 2 ? buf.getChannelData(1) : null;
+        const env = levelEnvelope([l, r ?? l], buf.sampleRate, 0.05, 2);
+        meterSourceRef.current = { url, env, channels };
+        setMeterEnv(env);
+      } catch {
+        // No readable audio track — the meter stays empty rather than lying.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [project.sourceUrl]);
+  // The meter reads the envelope at the playhead. During playback the bars
+  // fall back smoothly (decayMeter) so a loud phrase leaves a trail instead
+  // of flickering between frames.
+  const meterReading = useMemo(() => {
+    if (!meterEnv.length) return null;
+    return envelopeAt(meterEnv, t);
+  }, [meterEnv, t]);
+  const [meterLevels, setMeterLevels] = useState<{ left: number; right: number }>({ left: 0, right: 0 });
+  useEffect(() => {
+    if (!meterReading) { setMeterLevels({ left: 0, right: 0 }); return; }
+    setMeterLevels((prev) => ({
+      left: decayMeter(prev.left, meterReading.left, 0.86),
+      right: decayMeter(prev.right, meterReading.right, 0.86),
+    }));
+  }, [meterReading]);
+  useEffect(() => { void meterLevels; }, [meterLevels]);
+
+  // ── Keyboard shortcuts ───────────────────────────────────────────────────
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      switch (e.key.toLowerCase()) {
+        case 'b':
+          e.preventDefault();
+          toggleRazor();
+          break;
+        case 'q':
+          e.preventDefault();
+          handleCutSide('left');
+          break;
+        case 'w':
+          e.preventDefault();
+          handleCutSide('right');
+          break;
+        case 'n': {
+          e.preventDefault();
+          const next = !snapOn;
+          setSnapOn(next);
+          toast('info', next ? 'Snap to edges on' : 'Snap to edges off');
+          break;
+        }
+        case 'm':
+          e.preventDefault();
+          if (selectedClipId) {
+            const c = project.clips.find((x) => x.id === selectedClipId);
+            if (c) {
+              mutateProject((p) => ({ ...p, clips: p.clips.map((x) => (x.id === selectedClipId ? { ...x, muted: !x.muted } : x)) }));
+              toast('success', c.muted ? 'Clip unmuted' : 'Clip muted');
+            }
+          }
+          break;
+        case 'escape':
+          if (razorOn) setRazorOn(false);
+          break;
+        case ' ':
+          e.preventDefault();
+          togglePlay();
+          break;
+        case 'arrowleft':
+          e.preventDefault();
+          seek(Math.max(0, tRef.current - 1 / Math.max(1, exportSettings.fps)));
+          break;
+        case 'arrowright':
+          e.preventDefault();
+          seek(Math.min(Math.max(project.duration, 1), tRef.current + 1 / Math.max(1, exportSettings.fps)));
+          break;
+        case 'home':
+          e.preventDefault();
+          seek(0);
+          break;
+        case 'end':
+          e.preventDefault();
+          seek(Math.max(project.duration, 1));
+          break;
+        default:
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [razorOn, snapOn, selectedClipId, project, exportSettings.fps]);
+
+  // ── Detach / reattach audio ──────────────────────────────────────────────
+  // Detaching pulls a clip's sound onto its own audio lane as a real track
+  // item. The clip then mutes itself; the item points at the SAME source and
+  // window, so the A-lane mixer in the exporter plays the sound unaltered. The
+  // pair is remembered so Reattach can undo it exactly.
+  const handleDetachAudio = () => {
+    if (!selectedClip) {
+      toast('warn', 'Select a clip with sound first');
+      return;
+    }
+    const clip = selectedClip;
+    const lane = ensureTracks(project).find((t) => t.id.startsWith('A') && t.items.every((i) => i.end <= clip.timelineStart || i.start >= clip.timelineStart + clipDuration(clip))) ?? ensureTracks(project).find((t) => t.id.startsWith('A'));
+    if (!lane) {
+      toast('error', 'No audio lane is free for the detached sound');
+      return;
+    }
+    const itemId = uid('item');
+    mutateProject((p) => {
+      const withItem = addTrackItem(p, lane.id, {
+        id: itemId,
+        name: `${clip.name} · audio`,
+        sourceUrl: clip.sourceUrl,
+        start: clip.timelineStart,
+        end: clip.timelineStart + clipDuration(clip),
+        sourceStart: clip.sourceStart,
+        speed: clip.speed ?? 1,
+        volume: 1,
+        gain: 1,
+        offsetX: 0,
+        offsetY: 0,
+        opacity: 1,
+        muted: false,
+      });
+      return {
+        ...withItem,
+        clips: withItem.clips.map((c) => (c.id === clip.id ? { ...c, muted: true, detachedTo: itemId } : c)),
+      };
+    });
+    toast('success', `Audio detached to ${lane.id} — the picture is muted`);
+  };
+  const handleReattachAudio = (detId: string) => {
+    mutateProject((p) => {
+      const owner = p.clips.find((c) => c.detachedTo === detId);
+      return {
+        ...p,
+        clips: p.clips.map((c) => (c.id === owner?.id ? { ...c, muted: false, detachedTo: undefined } : c)),
+        tracks: ensureTracks(p).map((tr) => ({ ...tr, items: tr.items.filter((i) => i.id !== detId) })),
+      };
+    });
+    toast('success', 'Audio reattached to its clip');
   };
   const handleTimecode = (action: 'go' | 'split') => {
     const parsed = parseTimecode(tcValue);
@@ -918,11 +1168,15 @@ export default function EditorView() {
       && audioProcessingIsCurrent('program', audioEffectsKey(project.audioEffects))
       ? getAudioProcessing('program')
       : null;
-    v.muted = Boolean(buf);
+    // A detached clip's sound is muted on the element — the A-lane item plays
+    // it instead, so it is not heard twice.
+    const activeClips = project.clips.filter((c) => c.timelineStart <= tRef.current && c.timelineStart + clipDuration(c) > tRef.current);
+    const detachedNow = activeClips.some((c) => c.muted || c.detachedTo);
+    v.muted = Boolean(buf) || detachedNow;
     return () => {
       v.muted = false;
     };
-  }, [project.audioEffects, project.sourceUrl]);
+  }, [project.audioEffects, project.sourceUrl, project.clips, t]);
 
   useEffect(() => {
     const buf = getAudioProcessing('program');
@@ -1147,6 +1401,7 @@ export default function EditorView() {
   // V1 hide/mute live on the tracks table (the clip list is V1's payload).
   const v1Track = project.tracks?.find((tr) => tr.id === 'V1') ?? null;
   const v1Hidden = Boolean(v1Track?.hidden);
+  const v1Locked = Boolean(v1Track?.locked);
   const mainTrackGaps = trackGaps(project);
 
   // The main track can sit at the top or the bottom of the stack (VN's
@@ -1155,7 +1410,7 @@ export default function EditorView() {
   const renderMainTrack = () => (
     <>
             {/* Video track */}
-            <div className="track-row" style={{ opacity: v1Hidden ? 0.45 : 1 }}>
+            <div className="track-row" style={{ opacity: v1Hidden ? 0.45 : 1, outline: v1Locked ? '1px dashed rgba(245,197,24,0.4)' : undefined }}>
               <div className="track-label" style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
                 <button
                   className="icon-toggle"
@@ -1174,6 +1429,16 @@ export default function EditorView() {
                   onClick={() => mutateProject((pr) => setTrackFlag(pr, 'V1', 'muted', !v1Muted))}
                 >
                   {v1Muted ? <VolumeX size={9} /> : <Volume2 size={9} />}
+                </button>
+                <button
+                  className="icon-toggle"
+                  style={{ width: 16, height: 16, color: v1Locked ? 'var(--gold)' : undefined }}
+                  data-testid="v1-lock"
+                  aria-label={v1Locked ? 'Unlock the Video track' : 'Lock the Video track'}
+                  title={v1Locked ? 'Unlock the Video track (clips cannot be moved or cut)' : 'Lock the Video track (clips cannot be moved or cut)'}
+                  onClick={() => { mutateProject((pr) => setTrackFlag(pr, 'V1', 'locked', !v1Locked)); toast('info', v1Locked ? 'Video track unlocked' : 'Video track locked — clips stay put'); }}
+                >
+                  <Lock size={9} />
                 </button>
                 Video
               </div>
@@ -1992,6 +2257,7 @@ export default function EditorView() {
   // ── Timeline pointer interactions ─────────────────────────────────────────
   const onClipPointerDown = (e: React.PointerEvent, clipId: string, mode: 'move' | 'trim-left' | 'trim-right') => {
     e.stopPropagation();
+    if (v1Locked) { toast('warn', 'The Video track is locked — unlock it to move or trim clips'); return; }
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     const clip = project.clips.find((c) => c.id === clipId)!;
     dragState.current = {
@@ -2018,12 +2284,37 @@ export default function EditorView() {
     if (!drag) return;
     const deltaSec = (e.clientX - drag.startX) / pxPerSec;
     if (!drag.moved) return;
+    // Snap to edges: the dragged edge sticks to the playhead, the markers and
+    // any other clip's edge when it comes within a few pixels.
+    const edges = snapOn ? snapEdges() : [];
+    const threshold = snapThreshold();
     if (drag.mode === 'move') {
-      mutateProject((p) => moveClipByMode(p, drag.clipId, drag.origin + deltaSec));
+      const clip = project.clips.find((c) => c.id === drag.clipId);
+      const len = clip ? clipDuration(clip) : 0;
+      const rawStart = Math.max(0, drag.origin + deltaSec);
+      const snapped = snapOn ? snapStart(rawStart, len, edges, threshold) : null;
+      if (snapped?.snapped) setSnapBadge(`Snapped to ${snapped.snapped.label}`);
+      mutateProject((p) => moveClipByMode(p, drag.clipId, snapped ? snapped.start : rawStart));
+      if (snapped?.snapped) setTimeout(() => setSnapBadge(null), 900);
     } else if (drag.mode === 'trim-left') {
-      trimClip(drag.clipId, 'start', deltaSec);
+      const clip = project.clips.find((c) => c.id === drag.clipId);
+      const rawIn = clip ? clip.sourceStart + deltaSec * (clip.speed ?? 1) : drag.origin + deltaSec;
+      let snappedSource = drag.origin + deltaSec;
+      if (snapOn && clip) {
+        const edgeAbs = clip.timelineStart + (rawIn - clip.sourceStart) / (clip.speed ?? 1);
+        const st = snapTime(edgeAbs, edges, threshold);
+        if (st.snapped) snappedSource = clip.sourceStart + (st.at - clip.timelineStart) * (clip.speed ?? 1);
+      }
+      trimClip(drag.clipId, 'start', snappedSource - drag.origin);
     } else {
-      trimClip(drag.clipId, 'end', deltaSec);
+      const clip = project.clips.find((c) => c.id === drag.clipId);
+      let snappedSource = drag.origin + deltaSec;
+      if (snapOn && clip) {
+        const edgeAbs = clip.timelineStart + (snappedSource - clip.sourceStart) / (clip.speed ?? 1);
+        const st = snapTime(edgeAbs, edges, threshold);
+        if (st.snapped) snappedSource = clip.sourceStart + (st.at - clip.timelineStart) * (clip.speed ?? 1);
+      }
+      trimClip(drag.clipId, 'end', snappedSource - drag.origin);
     }
   };
 
@@ -2584,6 +2875,37 @@ export default function EditorView() {
 
           {selectedClip && (
             <div style={{ marginTop: 8, display: 'grid', gridTemplateColumns: 'auto 1fr auto', gap: '4px 8px', alignItems: 'center', fontSize: 10.5 }}>
+              <span className="dim" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  className="icon-toggle"
+                  data-testid="clip-mute"
+                  style={{ width: 18, height: 18, color: selectedClip.muted ? 'var(--gold)' : undefined }}
+                  aria-label={selectedClip.muted ? 'Unmute the selected clip' : 'Mute the selected clip'}
+                  title={selectedClip.muted ? 'Unmute this clip (M)' : 'Mute this clip (M)'}
+                  onClick={() => mutateProject((p) => ({ ...p, clips: p.clips.map((c) => (c.id === selectedClip.id ? { ...c, muted: !c.muted } : c)) }))}
+                >
+                  {selectedClip.muted ? <VolumeX size={11} /> : <Volume2 size={11} />}
+                </button>
+                Level
+              </span>
+              <input
+                type="range" min={0} max={2} step={0.01}
+                data-testid="clip-volume"
+                aria-label="Clip level"
+                value={selectedClip.volume ?? 1}
+                onChange={(e) => {
+                  const id = selectedClip.id;
+                  const v = Number(e.target.value);
+                  mutateProject((p) => ({ ...p, clips: p.clips.map((c) => (c.id === id ? { ...c, volume: v } : c)) }), false);
+                }}
+                style={{ width: '100%' }}
+              />
+              <span style={{ fontVariantNumeric: 'tabular-nums', minWidth: 34, textAlign: 'right' }}>{Math.round((selectedClip.volume ?? 1) * 100)}%</span>
+            </div>
+          )}
+
+          {selectedClip && (
+            <div style={{ marginTop: 8, display: 'grid', gridTemplateColumns: 'auto 1fr auto', gap: '4px 8px', alignItems: 'center', fontSize: 10.5 }}>
               {([
                 { key: 'x' as const, label: 'Crop X', max: 0.95 },
                 { key: 'y' as const, label: 'Crop Y', max: 0.95 },
@@ -2999,14 +3321,18 @@ export default function EditorView() {
                     </div>
                   );
                 })}
-                <KeyframePanel
+                <KeyframeCurves
                   keyframes={ov.keyframes}
-                  playhead={t}
-                  onSeek={seek}
-                  onRemove={(id) => mutateProject((p) => removeOverlayKeyframe(p, ov.id, id))}
-                  onClearProperty={(prop) => mutateProject((p) => clearOverlayPropertyKeyframes(p, ov.id, prop))}
-                  onSetEase={(kfId, ease) => mutateProject((p) => setKeyframeEase(p, 'overlay', ov.id, kfId, ease))}
-                  onSetCurve={(kfId, curve) => mutateProject((p) => setKeyframeCurve(p, 'overlay', ov.id, kfId, curve))}
+                  playhead={t - ov.start}
+                  span={Math.max(0.1, ov.end - ov.start)}
+                  onSeek={(local) => seek(ov.start + local)}
+                  edits={{
+                    onRetime: (kfId, localAt) => mutateProject((p) => retimeKeyframe(p, 'overlay', ov.id, kfId, localAt)),
+                    onRemove: (id) => mutateProject((p) => removeOverlayKeyframe(p, ov.id, id)),
+                    onClear: (prop) => mutateProject((p) => clearOverlayPropertyKeyframes(p, ov.id, prop)),
+                    onEase: (kfId, ease) => mutateProject((p) => setKeyframeEase(p, 'overlay', ov.id, kfId, ease)),
+                    onCurve: (kfId, curve) => mutateProject((p) => setKeyframeCurve(p, 'overlay', ov.id, kfId, curve)),
+                  }}
                 />
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
                   <span className="dim" style={{ fontSize: 9.5 }}>Anim</span>
@@ -3363,14 +3689,18 @@ export default function EditorView() {
                     </div>
                   );
                 })}
-                <KeyframePanel
+                <KeyframeCurves
                   keyframes={pip.keyframes}
-                  playhead={t}
-                  onSeek={seek}
-                  onRemove={(id) => mutateProject((p) => removePipKeyframe(p, pip.id, id))}
-                  onClearProperty={(prop) => mutateProject((p) => clearPipPropertyKeyframes(p, pip.id, prop))}
-                  onSetEase={(kfId, ease) => mutateProject((p) => setKeyframeEase(p, 'pip', pip.id, kfId, ease))}
-                  onSetCurve={(kfId, curve) => mutateProject((p) => setKeyframeCurve(p, 'pip', pip.id, kfId, curve))}
+                  playhead={t - pip.start}
+                  span={Math.max(0.1, pip.end - pip.start)}
+                  onSeek={(local) => seek(pip.start + local)}
+                  edits={{
+                    onRetime: (kfId, localAt) => mutateProject((p) => retimeKeyframe(p, 'pip', pip.id, kfId, localAt)),
+                    onRemove: (id) => mutateProject((p) => removePipKeyframe(p, pip.id, id)),
+                    onClear: (prop) => mutateProject((p) => clearPipPropertyKeyframes(p, pip.id, prop)),
+                    onEase: (kfId, ease) => mutateProject((p) => setKeyframeEase(p, 'pip', pip.id, kfId, ease)),
+                    onCurve: (kfId, curve) => mutateProject((p) => setKeyframeCurve(p, 'pip', pip.id, kfId, curve)),
+                  }}
                 />
               </div>
             );
@@ -3904,20 +4234,49 @@ export default function EditorView() {
             })}
           </div>
           {selectedClip?.mask && selectedClip.mask.shape !== 'none' && (
-            <div style={{ display: 'grid', gridTemplateColumns: '44px 1fr 34px', gap: 8, alignItems: 'center' }}>
-              {([
-                { k: 'scale' as const, label: 'Size', min: 0.2, max: 1.5, step: 0.01 },
-                { k: 'feather' as const, label: 'Feather', min: 0, max: 0.5, step: 0.01 },
-                { k: 'x' as const, label: 'X', min: 0, max: 1, step: 0.01 },
-                { k: 'y' as const, label: 'Y', min: 0, max: 1, step: 0.01 },
-              ]).map(({ k, label, min, max, step }) => (
-                <div key={k} style={{ display: 'contents' }}>
-                  <span className="dim" style={{ fontSize: 9.5 }}>{label}</span>
-                  <input type="range" min={min} max={max} step={step} value={selectedClip.mask![k]} aria-label={`Mask ${label}`} onChange={(e) => patchMask({ [k]: Number(e.target.value) } as Partial<ClipMask>)} />
-                  <span style={{ fontSize: 9.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Number(selectedClip.mask![k]).toFixed(2)}</span>
-                </div>
-              ))}
-            </div>
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: '44px 1fr 34px', gap: 8, alignItems: 'center' }}>
+                {([
+                  { k: 'scale' as const, label: 'Size', min: 0.2, max: 1.5, step: 0.01 },
+                  { k: 'feather' as const, label: 'Feather', min: 0, max: 0.5, step: 0.01 },
+                  { k: 'rotation' as const, label: 'Rotation', min: -180, max: 180, step: 1, dflt: 0 },
+                  { k: 'x' as const, label: 'X', min: 0, max: 1, step: 0.01 },
+                  { k: 'y' as const, label: 'Y', min: 0, max: 1, step: 0.01 },
+                ]).map(({ k, label, min, max, step, dflt }) => (
+                  <div key={k} style={{ display: 'contents' }}>
+                    <span className="dim" style={{ fontSize: 9.5 }}>{label}</span>
+                    <input
+                      type="range" min={min} max={max} step={step}
+                      value={Number(selectedClip.mask![k] ?? dflt ?? 0)}
+                      aria-label={`Mask ${label}`}
+                      onChange={(e) => patchMask({ [k]: Number(e.target.value) } as Partial<ClipMask>)}
+                    />
+                    <span style={{ fontSize: 9.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Number(selectedClip.mask![k] ?? dflt ?? 0).toFixed(step >= 1 ? 0 : 2)}</span>
+                  </div>
+                ))}
+                {selectedClip.mask.shape === 'mirror' && (
+                  <div style={{ display: 'contents' }}>
+                    <span className="dim" style={{ fontSize: 9.5 }}>Thickness</span>
+                    <input
+                      type="range" min={0.02} max={1} step={0.01}
+                      value={selectedClip.mask.thickness ?? 0.35}
+                      aria-label="Mask thickness"
+                      onChange={(e) => patchMask({ thickness: Number(e.target.value) })}
+                    />
+                    <span style={{ fontSize: 9.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{(selectedClip.mask.thickness ?? 0.35).toFixed(2)}</span>
+                  </div>
+                )}
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 10, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  data-testid="mask-invert"
+                  checked={Boolean(selectedClip.mask.invert)}
+                  onChange={(e) => patchMask({ invert: e.target.checked })}
+                />
+                Invert — keep the outside of the shape
+              </label>
+            </>
           )}
         </div>
 
@@ -4170,7 +4529,28 @@ export default function EditorView() {
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
             <button className="btn btn-sm btn-ghost" onClick={undo}>Undo</button>
             <button className="btn btn-sm btn-ghost" onClick={redo}>Redo</button>
-            <button className="btn btn-sm" onClick={() => splitAtTime(tRef.current)}><Scissors size={13} /> Split</button>
+            <button className="btn btn-sm" onClick={() => splitAtTime(tRef.current)} title="Split at playhead (S)"><Scissors size={13} /> Split</button>
+            <button
+              className={`btn btn-sm ${razorOn ? 'btn-gold' : 'btn-ghost'}`}
+              data-testid="razor-toggle"
+              onClick={toggleRazor}
+              title="Razor — click a clip to cut it on that frame (B)"
+            ><Scissors size={13} /> Razor</button>
+            <button className="btn btn-sm btn-ghost" data-testid="cut-left" onClick={() => handleCutSide('left')} title="Delete left — cut the clip from its start to the playhead (Q)">⇤ Left</button>
+            <button className="btn btn-sm btn-ghost" data-testid="cut-right" onClick={() => handleCutSide('right')} title="Delete right — cut the clip from the playhead to its end (W)">Right ⇥</button>
+            <button
+              className={`btn btn-sm ${snapOn ? 'btn-gold' : 'btn-ghost'}`}
+              data-testid="snap-toggle"
+              onClick={() => { const next = !snapOn; setSnapOn(next); toast('info', next ? 'Snap to edges on' : 'Snap to edges off'); }}
+              title="Snap to edges — dragged clips stick to the playhead, markers and other clips (N)"
+            >Snap</button>
+            <button
+              className={`btn btn-sm ${meterOn ? 'btn-gold' : 'btn-ghost'}`}
+              data-testid="meter-toggle"
+              onClick={() => setMeterOn((v) => !v)}
+              title="Level meters — show how loud the timeline plays (left and right)"
+            >Meters</button>
+            <button className="btn btn-sm btn-ghost" onClick={handleDetachAudio} disabled={!selectedClip} title="Detach audio — pull this clip's sound onto its own lane">Detach audio</button>
             <button className="btn btn-sm btn-ghost" onClick={captureFrameNow} title="Capture a frame at the playhead"><Camera size={13} /> Frame</button>
             <button className="btn btn-sm btn-ghost" onClick={analyzeScenes} disabled={analysing} title="AI scene-cut detection + automatic frame capture">
               {analysing ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />} {analysing ? 'AI scan…' : 'AI scan'}
@@ -4180,7 +4560,19 @@ export default function EditorView() {
           </div>
         </div>
         <div className="timeline-scroll">
-          <div className="timeline-inner" ref={timelineRef} style={{ width: trackLabelWidth + laneWidth + 8 }}>
+          <div
+            className="timeline-inner"
+            ref={timelineRef}
+            data-testid="timeline-body"
+            style={{ width: trackLabelWidth + laneWidth + 8, cursor: razorOn ? 'col-resize' : undefined }}
+            onClick={razorClick}
+          >
+            {snapBadge && (
+              <div
+                data-testid="snap-badge"
+                style={{ position: 'absolute', top: 2, right: 8, zIndex: 30, fontSize: 9, fontWeight: 700, color: '#141414', background: 'var(--gold)', borderRadius: 4, padding: '1px 6px' }}
+              >{snapBadge}</div>
+            )}
             {/* Ruler */}
             <div
               className="ruler"
@@ -4388,6 +4780,14 @@ export default function EditorView() {
                       {tr.hidden ? <EyeOff size={9} /> : <Eye size={9} />}
                     </button>
                   )}
+                  <button
+                    className="icon-toggle"
+                    style={{ width: 15, height: 15, color: tr.locked ? 'var(--gold)' : undefined }}
+                    title={tr.locked ? `Unlock ${tr.id}` : `Lock ${tr.id}`}
+                    onClick={() => mutateProject((pr) => setTrackFlag(pr, tr.id, 'locked', !tr.locked))}
+                  >
+                    <Lock size={9} />
+                  </button>
                   <span>{tr.id}</span>
                 </div>
                 <div className="track-lane" style={{ minHeight: 28 }}>
@@ -4420,6 +4820,18 @@ export default function EditorView() {
                         userSelect: 'none',
                       }}
                     >
+                      {project.clips.some((c) => c.detachedTo === item.id) && (
+                        <button
+                          className="icon-toggle"
+                          data-testid="reattach-audio"
+                          style={{ width: 13, height: 13 }}
+                          title="Reattach audio to its clip"
+                          aria-label="Reattach audio"
+                          onClick={(e) => { e.stopPropagation(); handleReattachAudio(item.id); }}
+                        >
+                          <Lock size={8} />
+                        </button>
+                      )}
                       {item.name}
                       <button
                         className="icon-toggle"
@@ -4463,6 +4875,31 @@ export default function EditorView() {
             </div>
           </div>
         </div>
+        {meterOn && (
+          <div className="level-meters" data-testid="level-meters" title="Level meters — how loud the timeline plays, left and right">
+            {(['left', 'right'] as const).map((ch) => {
+              const v = meterLevels[ch];
+              const y = meterReading ? meterReading.peak : 0;
+              return (
+                <div key={ch} className="meter-col" style={{ position: 'relative', width: 7, height: '100%', background: 'rgba(255,255,255,0.06)', borderRadius: 3, overflow: 'hidden' }}>
+                  <div
+                    className="meter-fill"
+                    style={{
+                      position: 'absolute', bottom: 0, left: 0, right: 0,
+                      height: `${Math.min(100, Math.max(0, v * 100))}%`,
+                      background: meterBand(y) === 'red' ? 'linear-gradient(to top, #3ddc84 0 55%, #f5c518 55% 78%, #ff4d4d 78% 100%)'
+                        : meterBand(y) === 'yellow' ? 'linear-gradient(to top, #3ddc84 0 60%, #f5c518 60% 100%)' : '#3ddc84',
+                      transition: 'height 60ms linear',
+                    }}
+                  />
+                </div>
+              );
+            })}
+            <span className="faint" style={{ fontSize: 8, writingMode: 'vertical-rl', textAlign: 'center' }}>
+              {meterReading ? `${meterReading.peakDb === -Infinity ? '−∞' : Math.round(meterReading.peakDb)} dB` : 'L/R'}
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

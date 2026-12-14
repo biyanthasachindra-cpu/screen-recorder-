@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { ASPECTS } from '../lib/frame/aspect';
-import { exportVideo, exportSrt, exportFmAbhayaSrt, exportVtt, exportTxt, type ExportProgress } from '../lib/export/exporter';
+import { exportVideo, exportSrt, exportFmAbhayaSrt, exportVtt, exportTxt, codecSupported, type ExportProgress } from '../lib/export/exporter';
+import { autoBitrate, exportSummary } from '../lib/timeline/edit';
 import {
   cacheExport,
   listCachedExports,
@@ -250,6 +251,74 @@ export default function ExportView() {
             <span className="dim" style={{ fontSize: 10.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Math.round((exportSettings.motionBlur ?? 0) * 100)}%</span>
           </div>
           <p className="faint" style={{ fontSize: 10, marginTop: 4 }}>Shutter-style smear on fast motion. 0 is off; 40–60% reads like a natural camera.</p>
+        </div>
+
+        <div className="h2" style={{ margin: '16px 0 8px' }}>Codec</div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {([
+            { id: 'h264', label: 'H.264', note: 'Plays everywhere' },
+            { id: 'hevc', label: 'HEVC', note: 'Half the size' },
+            { id: 'av1', label: 'AV1', note: 'Smallest' },
+          ] as { id: NonNullable<ExportSettings['codec']>; label: string; note: string }[]).map((c) => {
+            const ok = codecSupported(c.id);
+            return (
+              <button
+                key={c.id}
+                className={`res-card ${(exportSettings.codec ?? 'h264') === c.id ? 'active' : ''}`}
+                style={{ flex: '1 1 100px', opacity: ok ? 1 : 0.45 }}
+                disabled={!ok}
+                data-testid={`codec-${c.id}`}
+                onClick={() => setExportSettings({ codec: c.id })}
+                title={ok ? `${c.label} — ${c.note}` : `${c.label} encoder is not on this device`}
+              >
+                <strong>{c.label}</strong>
+                <small>{ok ? c.note : 'Not on this device'}</small>
+              </button>
+            );
+          })}
+        </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, fontSize: 11, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            data-testid="tenbit-toggle"
+            checked={Boolean(exportSettings.tenBit)}
+            onChange={(e) => setExportSettings({ tenBit: e.target.checked })}
+          />
+          10-bit colour
+          <span className="faint" style={{ fontSize: 9.5 }}>
+            — only when the footage is 10-bit and the encoder supports it; the browser recorder otherwise writes 8-bit
+          </span>
+        </label>
+        <div style={{ marginTop: 12 }}>
+          <div className="h2" style={{ marginBottom: 8 }}>Bitrate (Mbps)</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 74px', gap: 10, alignItems: 'center', maxWidth: 320 }}>
+            <input
+              type="range" min={2} max={80} step={1}
+              aria-label="Bitrate"
+              data-testid="bitrate-input"
+              value={Math.round(((exportSettings.bitrate && exportSettings.bitrate > 0
+                ? exportSettings.bitrate
+                : autoBitrate(exportSettings.resolution === 'original' ? 1080 : Number(exportSettings.resolution) || 1080, exportSettings.fps, exportSettings.codec ?? 'h264', Boolean(exportSettings.tenBit))) / 1_000_000))}
+              onChange={(e) => setExportSettings({ bitrate: Number(e.target.value) * 1_000_000 })}
+            />
+            <span className="dim" style={{ fontSize: 10.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+              {Math.round((exportSettings.bitrate && exportSettings.bitrate > 0
+                ? exportSettings.bitrate
+                : autoBitrate(exportSettings.resolution === 'original' ? 1080 : Number(exportSettings.resolution) || 1080, exportSettings.fps, exportSettings.codec ?? 'h264', Boolean(exportSettings.tenBit))) / 1_000_000)} Mbps
+            </span>
+          </div>
+          <p className="faint" style={{ fontSize: 10, marginTop: 4 }}>
+            Follows the upload targets until you move it: 5 Mbps at 720p, 8 at 1080p, 16 at 1440p, 40 at 4K; half again above 30 fps,
+            less for HEVC and AV1, a quarter more at 10-bit.
+            {exportSettings.bitrate ? (
+              <button className="btn btn-sm btn-ghost" style={{ marginLeft: 6, fontSize: 9, padding: '1px 6px' }} onClick={() => setExportSettings({ bitrate: 0 })}>
+                Follow guidance
+              </button>
+            ) : null}
+          </p>
+        </div>
+        <div className="faint" data-testid="export-summary" style={{ marginTop: 10, fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>
+          {exportSummary(exportSettings)}
         </div>
 
         <div style={{ display: 'flex', gap: 12, marginTop: 16, flexWrap: 'wrap' }}>

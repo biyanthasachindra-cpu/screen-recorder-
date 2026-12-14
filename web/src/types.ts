@@ -106,7 +106,7 @@ export interface ClipAdjust {
   tint: number;
 }
 
-export type MaskShape = 'none' | 'circle' | 'ellipse' | 'rounded' | 'triangle' | 'hexagon' | 'star' | 'heart';
+export type MaskShape = 'none' | 'circle' | 'ellipse' | 'rounded' | 'triangle' | 'hexagon' | 'star' | 'heart' | 'linear' | 'mirror';
 
 export interface ClipMask {
   shape: MaskShape;
@@ -114,6 +114,12 @@ export interface ClipMask {
   scale: number; // 0.2..1.5 fraction of the frame the mask covers
   x: number; // 0..1 mask centre
   y: number; // 0..1
+  /** Keep the outside of the shape instead of the inside. */
+  invert?: boolean;
+  /** Degrees, clockwise — turns the shape (and the linear cut line) about the centre. */
+  rotation?: number;
+  /** `mirror` only: width of the kept band, as a fraction of the mask box. */
+  thickness?: number;
 }
 
 export interface Stabilization {
@@ -137,6 +143,10 @@ export interface VideoClip {
   flipV?: boolean;
   crop?: CropRect | null; // composition crop (reframes the clip)
   reverse?: boolean; // play the trimmed window backwards (audio muted)
+  muted?: boolean; // sound muted on this clip (M, or after Detach audio)
+  volume?: number; // 0..2 clip gain applied to its own sound
+  /** Id of the audio-lane item created by Detach audio, so Reattach finds it. */
+  detachedTo?: string;
   freezeAt?: number | null; // if set, render a still of this source time for the whole clip
   speed?: number; // playback rate for the trimmed window (timeline seconds = window / speed)
   speedCurve?: SpeedCurveId; // non-linear ramp within the window (video-only, frame stepped)
@@ -527,6 +537,9 @@ export interface Project {
   fadeToBlack?: number;
   /** Fade the program audio out over the last N seconds (0 or absent = off). */
   audioFadeOut?: number;
+  /** Snap dragged clips and trim edges to the playhead, markers and other
+   *  clips. On by default; the tray toggle writes it. */
+  snapEnabled?: boolean;
 }
 
 export type BeatId = 'kick' | 'snare' | 'hat';
@@ -560,6 +573,13 @@ export interface ExportSettings {
   shadow: number;         // 0..1 strength of the drop shadow under the frame
   aspect: AspectId;       // output aspect ratio (composition geometry)
   motionBlur: number;     // 0..1 — shutter-blur strength on fast motion
+  /** 0 = follow the resolution/fps guidance; >0 = the user typed a bitrate. */
+  bitrate?: number;
+  /** Encoder choice. The browser build can offer H.264/VP9; the rest read as
+   *  unavailable rather than being silently substituted. */
+  codec?: 'h264' | 'hevc' | 'av1';
+  /** Ask for a 10-bit encode where the encoder supports it. */
+  tenBit?: boolean;
 }
 
 export interface AppSettings {

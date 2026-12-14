@@ -29,6 +29,8 @@ import { hasCursor, sampleCursor, recentClick, drawCursor, CLICK_RING_SECONDS } 
 import { toLuma, estimateFlow, smoothFlow, flowAt, interpolateLuma, meanAbsDiff, FLOW_GRID } from '../src/lib/fx/flow';
 import { resolveTargetFps, frameIndexAt as interpFrameIndexAt, interpolationIsCurrent, setInterpolatedClip, clearInterpolatedClip } from '../src/lib/fx/frameInterp';
 import { resolveCursorSurface, normalizePointer } from '../src/lib/recorder/cursorSurface';
+import { applyMaskPath, MASK_SHAPES } from '../src/lib/fx/mask';
+import { collectSnapEdges, snapStart, snapTime, cutItemAt, razorTarget, razorHalves, measureLevels, meterBand, decayMeter, METER_RED, METER_YELLOW, levelEnvelope, envelopeAt, autoBitrate, effectiveBitrate, exportSummary, closeGapAfterCut, playheadAfterDeleteLeft } from '../src/lib/timeline/edit';
 import type { CursorSample } from '../src/types';
 import type { Project, VideoClip } from '../src/types';
 import { addOverlay, updateOverlay, removeOverlay } from '../src/lib/timeline/project';
@@ -1354,4 +1356,146 @@ pending.push((async () => {
     !interpolationIsCurrent({ id: 'nope', flow: { targetFps: 60, sourceFps: 30 }, sourceStart: 0, sourceEnd: 1 }));
   clearInterpolatedClip('clip-z');
   ok('clearing removes the frames', !interpolationIsCurrent({ id: 'clip-z', flow: { targetFps: 60, sourceFps: 30 }, sourceStart: 1, sourceEnd: 3 }));
+}
+
+// 20) Timeline editing vocabulary — snap, cut left/right, razor, meters, bitrate
+{
+  // Every edge a dragged clip can stick to
+  const edges = collectSnapEdges({
+    playhead: 2.5,
+    duration: 10,
+    markers: [5],
+    clipEdges: [{ start: 0, end: 2 }, { start: 4, end: 7 }],
+  });
+  ok('snap edges include the playhead', edges.some((e) => e.label === 'playhead' && e.at === 2.5));
+  ok('snap edges include markers and clip edges', edges.some((e) => e.label === 'marker') && edges.filter((e) => e.label === 'clip').length === 4);
+
+  // Dragging by the head
+  const head = snapStart(2.46, 1.5, edges, 0.1);
+  ok('a clip head near the playhead snaps to it', head.snapped?.label === 'playhead' && Math.abs(head.start - 2.5) < 1e-9, String(head.start));
+  // Dragging by the tail: a clip ending close to a clip edge sticks by its end
+  // (use edge-only set so nothing closer competes)
+  const tail = snapStart(4.03 - 1.5, 1.5, [{ at: 4, label: 'clip' }, { at: 9, label: 'clip' }], 0.1);
+  ok('a clip tail snaps to a clip edge', tail.by === 'end' && Math.abs(tail.start + 1.5 - 4) < 1e-9, `start=${tail.start}`);
+  const far = snapStart(8.2, 1, edges, 0.1);
+  ok('a clip away from every edge is left alone', far.snapped === null && far.start === 8.2);
+
+  // Single time snapping (trim edge)
+  const st = snapTime(4.95, edges, 0.1);
+  ok('a trim edge snaps to a marker', st.snapped?.label === 'marker' && st.at === 5);
+  ok('a threshold of zero disables snapping', snapTime(4.99, edges, 0).at === 4.99);
+
+  // Cut left / right — source in-point moves with the cut
+  const item = { id: 'i', start: 2, end: 6, sourceStart: 1, speed: 1 };
+  const left = cutItemAt(item, 3, 'left');
+  ok('delete left keeps the part after the playhead', left !== null && left.start === 3 && left.end === 6);
+  ok('delete left moves the source in-point with the cut', left !== null && left.sourceStart === 2);
+  const right = cutItemAt(item, 4, 'right');
+  ok('delete right keeps the part before the playhead', right !== null && right.start === 2 && right.end === 4 && right.sourceStart === 1);
+  ok('a cut exactly on an edge does nothing', cutItemAt(item, 2, 'right') === null && cutItemAt(item, 6, 'left') === null);
+  // A 2× clip: 1 second of timeline is 2 seconds of source
+  const fast = cutItemAt({ ...item, speed: 2 }, 3, 'left');
+  ok('delete left honours the clip speed', fast !== null && fast.sourceStart === 3);
+
+  // Razor
+  const lane = [{ id: 'a', start: 0, end: 3 }, { id: 'b', start: 2, end: 5 }];
+  ok('razor picks the topmost item under the pointer', razorTarget(lane, 2.4)?.id === 'b');
+  ok('razor ignores a click outside every clip', razorTarget(lane, 5.2) === null);
+  const halves = razorHalves({ id: 'x', start: 1, end: 5, sourceStart: 0.5, speed: 2 }, 2);
+  ok('razor makes two halves that meet at the cut', halves !== null && halves[0].end === 2 && halves[1].start === 2);
+  ok('razor moves the right half’s source start by the cut × speed', halves !== null && halves[1].sourceStart === 0.5 + 1 * 2);
+
+  // Level metering — a 1 kHz sine at known amplitude
+  const SR = 48000;
+  const tone = new Float32Array(SR);
+  for (let i = 0; i < SR; i++) tone[i] = 0.5 * Math.sin((2 * Math.PI * 1000 * i) / SR);
+  const m = measureLevels(tone, 1);
+  ok('meter peak matches the tone amplitude', Math.abs(m.peak - 0.5) < 0.01, m.peak.toFixed(4));
+  ok('meter RMS of a sine is amplitude / √2', Math.abs(m.rms - 0.5 / Math.SQRT2) < 0.01, m.rms.toFixed(4));
+  ok('−6 dB is a red band, −18 dB yellow, silence green',
+    meterBand(METER_RED) === 'red' && meterBand(METER_YELLOW) === 'yellow' && meterBand(0.001) === 'green');
+  ok('the meter falls back smoothly instead of flickering', decayMeter(1, 0, 0.5) === 0.5 && decayMeter(0.2, 0.8) === 0.8);
+
+  // Stereo envelope for the timeline meter
+  const env = levelEnvelope(tone, SR, 0.1, 1);
+  ok('the envelope has one bucket per 100 ms', env.length === 10, String(env.length));
+  ok('every envelope bucket carries the tone level', env.every((b) => Math.abs(b.peak - 0.5) < 0.02));
+  ok('envelopeAt returns the bucket for a timeline time', envelopeAt(env, 0.55)?.at === 0.5);
+
+  // Export bitrate guidance: 1080p30 H.264 = 8 Mbps, 4K60 = 60, HEVC is smaller
+  ok('1080p30 H.264 follows the 8 Mbps target', autoBitrate(1080, 30, 'h264') === 8_000_000);
+  ok('720p30 H.264 follows the 5 Mbps target', autoBitrate(720, 30, 'h264') === 5_000_000);
+  ok('4K30 H.264 follows the 40 Mbps target', autoBitrate(2160, 30, 'h264') === 40_000_000);
+  ok('60 fps adds half again', autoBitrate(1080, 60, 'h264') === 12_000_000);
+  ok('HEVC needs less than H.264', autoBitrate(1080, 30, 'hevc') < autoBitrate(1080, 30, 'h264'));
+  ok('AV1 needs the least', autoBitrate(1080, 30, 'av1') < autoBitrate(1080, 30, 'hevc'));
+  ok('10-bit costs a quarter more', autoBitrate(1080, 30, 'h264', true) > autoBitrate(1080, 30, 'h264'));
+  ok('a typed bitrate overrides the guidance',
+    effectiveBitrate({ resolution: '1080', fps: 30, bitrate: 20_000_000, codec: 'h264', tenBit: false }) === 20_000_000);
+  ok('the export summary names size, rate and codec',
+    exportSummary({ resolution: '1080', fps: 30, codec: 'h264', tenBit: false }) === '1920 × 1080 · 30 fps · H.264');
+}
+
+// 21) Mask shape model — linear / mirror / invert / rotation
+{
+  // A tiny recording 2D context so applyMaskPath can be exercised without a
+  // browser: it only needs the path-building calls.
+  const calls: { op: string; args: number[] }[] = [];
+  const ctx = {
+    beginPath: () => calls.push({ op: 'beginPath', args: [] }),
+    moveTo: (...a: number[]) => calls.push({ op: 'moveTo', args: a }),
+    lineTo: (...a: number[]) => calls.push({ op: 'lineTo', args: a }),
+    closePath: () => calls.push({ op: 'closePath', args: [] }),
+    rect: (...a: number[]) => calls.push({ op: 'rect', args: a }),
+    arc: (...a: number[]) => calls.push({ op: 'arc', args: a }),
+    ellipse: (...a: number[]) => calls.push({ op: 'ellipse', args: a }),
+    arcTo: (...a: number[]) => calls.push({ op: 'arcTo', args: a }),
+    bezierCurveTo: (...a: number[]) => calls.push({ op: 'bezierCurveTo', args: a }),
+    save: () => calls.push({ op: 'save', args: [] }),
+    restore: () => calls.push({ op: 'restore', args: [] }),
+    translate: () => {},
+    rotate: () => {},
+    clip: () => {},
+    stroke: () => {},
+    drawImage: () => {},
+    globalAlpha: 1,
+    strokeStyle: '',
+    lineWidth: 1,
+  } as unknown as CanvasRenderingContext2D;
+
+  // Linear keeps one side of a line: a 4-point rectangle path, no arc.
+  calls.length = 0;
+  applyMaskPath(ctx, { shape: 'linear', feather: 0, scale: 0.8, x: 0.5, y: 0.5 }, 640, 360);
+  ok('linear mask builds a polygon (moveTo + 3 lineTo)', calls.filter((c) => c.op === 'lineTo').length === 3 && calls.some((c) => c.op === 'moveTo'));
+  ok('linear mask does not draw an arc', !calls.some((c) => c.op === 'arc'));
+
+  // Mirror is a band between two parallel lines: the gap between the first
+  // edge (moveTo → lineTo) and the opposite edge (the 3rd lineTo) is the width.
+  const bandWidth = (thickness: number) => {
+    calls.length = 0;
+    applyMaskPath(ctx, { shape: 'mirror', feather: 0, scale: 0.8, x: 0.5, y: 0.5, thickness }, 640, 360);
+    const pts = calls.filter((c) => c.op === 'moveTo' || c.op === 'lineTo').map((c) => c.args);
+    // edge A = pts[0]→pts[1]; the far edge starts at pts[2]
+    const ax = pts[1][0] - pts[0][0], ay = pts[1][1] - pts[0][1];
+    const len = Math.hypot(ax, ay) || 1;
+    const nx = -ay / len, ny = ax / len;
+    return Math.abs((pts[2][0] - pts[0][0]) * nx + (pts[2][1] - pts[0][1]) * ny);
+  };
+  const thinSpan = bandWidth(0.3);
+  const thickSpan = bandWidth(0.8);
+  ok('a thicker mirror band spans wider', thickSpan > thinSpan + 1, `${thinSpan.toFixed(1)} → ${thickSpan.toFixed(1)}`);
+
+  // Rotation is applied for the other shapes (save/restore + rotate).
+  calls.length = 0;
+  applyMaskPath(ctx, { shape: 'circle', feather: 0, scale: 0.5, x: 0.5, y: 0.5, rotation: 45 }, 640, 360);
+  ok('a rotated circle enters a transform', calls.some((c) => c.op === 'save') && calls.some((c) => c.op === 'restore'));
+  calls.length = 0;
+  applyMaskPath(ctx, { shape: 'circle', feather: 0, scale: 0.5, x: 0.5, y: 0.5 }, 640, 360);
+  ok('an unrotated circle stays transform-free', !calls.some((c) => c.op === 'save'));
+
+  // The shape list now carries Linear and Mirror.
+  ok('mask shape list has Linear and Mirror',
+    MASK_SHAPES.some((m) => m.id === 'linear') && MASK_SHAPES.some((m) => m.id === 'mirror'));
+  ok('Linear and Mirror are described in the picker',
+    MASK_SHAPES.find((m) => m.id === 'linear')?.hint?.includes('straight line') === true);
 }
