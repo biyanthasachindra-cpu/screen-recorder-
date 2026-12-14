@@ -26,6 +26,8 @@ import { getPwaStatus, subscribePwa, promptInstall, canPromptInstall } from '../
 import { mainTrackOf, editsRipple, deleteClipByMode, trimClipByMode, moveClipByMode, trackGaps, isInGap, overlaps, closeGaps } from '../src/lib/timeline/mainTrack';
 import { emptyProject } from '../src/lib/timeline/project';
 import { hasCursor, sampleCursor, recentClick, drawCursor, CLICK_RING_SECONDS } from '../src/lib/fx/cursor';
+import { toLuma, estimateFlow, smoothFlow, flowAt, interpolateLuma, meanAbsDiff, FLOW_GRID } from '../src/lib/fx/flow';
+import { resolveTargetFps, frameIndexAt as interpFrameIndexAt, interpolationIsCurrent, setInterpolatedClip, clearInterpolatedClip } from '../src/lib/fx/frameInterp';
 import { resolveCursorSurface, normalizePointer } from '../src/lib/recorder/cursorSurface';
 import type { CursorSample } from '../src/types';
 import type { Project, VideoClip } from '../src/types';
@@ -1285,3 +1287,71 @@ pending.push((async () => {
 })();
 // No synchronous process.exit here: it would terminate the process before the
 // awaited assertions above had a chance to run, silently skipping them.
+
+
+// 19) Frame interpolation — optical flow + the scheduling rules
+{
+  // A bright square on a dark background, moved 4px right in the second frame.
+  // Block matching should recover that shift for the cells covering the square.
+  const W = 64, H = 64;
+  // Offset the square so its edges cut across the 8px cells — aligned edges
+  // leave every cell uniform, and a uniform cell is untracked by design.
+  const mk = (shift: number) => {
+    const img = new Float32Array(W * H);
+    for (let y = 13; y < 30; y++) for (let x = 13; x < 30; x++) img[y * W + x + shift] = 1;
+    return img;
+  };
+  const a = mk(0), b = mk(4);
+  const grid = smoothFlow(estimateFlow(a, b, W, H, 8));
+  const centre = flowAt(grid, 0.33, 0.33);
+  ok('flow recovers the motion of a moving block', centre.dx > 1.5 && centre.dx < 5, `dx=${centre.dx.toFixed(1)}`);
+  ok('vertical motion stays near zero for a horizontal move', Math.abs(centre.dy) <= 2, `dy=${centre.dy.toFixed(1)}`);
+
+  // A perfectly flat frame has nothing to track; the field must stay zero
+  // rather than inventing motion for a blank wall.
+  const flat = new Float32Array(W * H);
+  const flatField = estimateFlow(flat, flat, W, H, 8);
+  let mag = 0;
+  for (let i = 0; i < flatField.flow.length; i += 2) mag += Math.hypot(flatField.flow[i], flatField.flow[i + 1]);
+  ok('flat frames produce no invented motion', mag === 0, `mag=${mag}`);
+
+  // Interpolation at t=0.5 should land halfway between the two frames, and a
+  // half-way frame must be closer to both ends than the ends are to each other.
+  const mid = interpolateLuma(a, b, W, H, grid, 0.5);
+  const dAB = meanAbsDiff(a, b);
+  const dAM = meanAbsDiff(a, mid);
+  const dMB = meanAbsDiff(mid, b);
+  ok('interpolated frame lands between its neighbours', dAM < dAB && dMB < dAB, `${dAM.toFixed(3)} / ${dMB.toFixed(3)} vs ${dAB.toFixed(3)}`);
+  ok('interpolation at t=0 leaves the frame untouched', meanAbsDiff(a, interpolateLuma(a, b, W, H, grid, 0)) < 1e-6);
+  ok('interpolation at t=1 leaves the frame untouched', meanAbsDiff(b, interpolateLuma(a, b, W, H, grid, 1)) < 1e-6);
+
+  // Target-rate rules: VN only interpolates upward.
+  ok('a higher target rate is accepted', resolveTargetFps(30, 60) === 60);
+  ok('the same rate is rejected (nothing to add)', resolveTargetFps(60, 60) === null);
+  ok('a lower rate is rejected', resolveTargetFps(60, 30) === null);
+  ok('the rate is capped', resolveTargetFps(30, 480) === 120);
+
+  // Frame scheduling: evenly spaced at the target rate, clamped to the ends.
+  const fake = {
+    clipId: 'x', sourceStart: 0, sourceEnd: 2, step: 1 / 60, targetFps: 60, sourceFps: 30,
+    duration: 2, width: 1, height: 1,
+    frames: Array.from({ length: 120 }, () => new Blob()),
+  };
+  ok('frame index follows the target step', interpFrameIndexAt(fake, 0.5) === 30);
+  ok('frame index clamps at the first frame', interpFrameIndexAt(fake, -1) === 0);
+  ok('frame index clamps at the last frame', interpFrameIndexAt(fake, 999) === 119);
+
+  // A clip whose stored frames match its window is current; after a trim (new
+  // window) it is not, so the UI can say so instead of playing mis-aligned.
+  setInterpolatedClip({ ...fake, clipId: 'clip-z', sourceStart: 1, sourceEnd: 3 });
+  ok('interpolation is current when the window matches',
+    interpolationIsCurrent({ id: 'clip-z', flow: { targetFps: 60, sourceFps: 30 }, sourceStart: 1, sourceEnd: 3 }));
+  ok('trimming the clip invalidates its frames',
+    !interpolationIsCurrent({ id: 'clip-z', flow: { targetFps: 60, sourceFps: 30 }, sourceStart: 1.5, sourceEnd: 3 }));
+  ok('a clip with no flow flag is never current',
+    !interpolationIsCurrent({ id: 'clip-z', flow: null, sourceStart: 1, sourceEnd: 3 }));
+  ok('unknown clip is not current',
+    !interpolationIsCurrent({ id: 'nope', flow: { targetFps: 60, sourceFps: 30 }, sourceStart: 0, sourceEnd: 1 }));
+  clearInterpolatedClip('clip-z');
+  ok('clearing removes the frames', !interpolationIsCurrent({ id: 'clip-z', flow: { targetFps: 60, sourceFps: 30 }, sourceStart: 1, sourceEnd: 3 }));
+}

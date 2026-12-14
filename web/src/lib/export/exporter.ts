@@ -10,6 +10,7 @@ import { CAPTION_LAYER_IDS as LAYER_STACK } from '../captions/layers';
 import { convertSrtToFmAbhaya } from '../captions/fmAbhaya';
 import { sampleZooms } from '../fx/autoZoom';
 import { clipAtTime, clipDuration, sourceTimeForClip, hasSpeedRamp } from '../timeline/project';
+import { frameBitmap, frameIndexAt, getInterpolatedClip, interpolationIsCurrent } from '../fx/frameInterp';
 import { composeClipFilter } from '../fx/color';
 import { applyChromaKey } from '../fx/chromaKey';
 import { applyColorGrade, hasColorGrade } from '../fx/colorGrade';
@@ -528,8 +529,17 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
               /* keep the last decoded frame */
             }
           }
+          let interpFrame: CanvasImageSource | null = null;
+          const interp = interpolationIsCurrent(clip) ? getInterpolatedClip(clip.id) : null;
+          if (interp) {
+            try {
+              interpFrame = await frameBitmap(interp, frameIndexAt(interp, tlT - clipStartTimelineLocal));
+            } catch {
+              interpFrame = null;
+            }
+          }
           try {
-            await drawFrame(ctx, sourceVideo, project, settings, tlT, srcT, width, height, maskCanvas, maskCtx, personCanvas, personCtx, needPersonPass, captionTiming);
+            await drawFrame(ctx, sourceVideo, project, settings, tlT, srcT, width, height, maskCanvas, maskCtx, personCanvas, personCtx, needPersonPass, captionTiming, interpFrame);
           } catch (err) {
             failed = err;
             sourceVideo.pause();
@@ -588,8 +598,21 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
         const srcT = sourceVideo.currentTime;
         timelineT = clipStartTimeline + (srcT - clip.sourceStart) / (clip.speed ?? 1);
 
+        // Interpolated clip: the <video> keeps playing (it drives pacing and the
+        // program audio), but the picture drawn is the synthesised frame for
+        // this instant, which is what makes the motion smoother.
+        let interpFrame: CanvasImageSource | null = null;
+        const interp = interpolationIsCurrent(clip) ? getInterpolatedClip(clip.id) : null;
+        if (interp) {
+          try {
+            interpFrame = await frameBitmap(interp, frameIndexAt(interp, timelineT - clipStartTimeline));
+          } catch {
+            interpFrame = null; // fall back to the live frame rather than fail the export
+          }
+        }
+
         try {
-          await drawFrame(ctx, sourceVideo, project, settings, timelineT, srcT, width, height, maskCanvas, maskCtx, personCanvas, personCtx, needPersonPass, captionTiming);
+          await drawFrame(ctx, sourceVideo, project, settings, timelineT, srcT, width, height, maskCanvas, maskCtx, personCanvas, personCtx, needPersonPass, captionTiming, interpFrame);
         } catch (err) {
           failed = err;
           sourceVideo.pause();
@@ -826,11 +849,16 @@ async function drawFrame(
   personCtx: CanvasRenderingContext2D,
   needPersonPass: boolean,
   captionTiming: 'word' | 'line' = 'word',
+  interpFrame: CanvasImageSource | null = null,
 ): Promise<void> {
   const zoom = sampleZooms(project.zooms, t);
 
   const vw = video.videoWidth || 1920;
   const vh = video.videoHeight || 1080;
+  // A synthesised frame stands in for the <video> when this clip was
+  // interpolated: same pixel space, so every downstream pass (crop, grade,
+  // person mask, cutout) keeps working unchanged.
+  const pictureSource: CanvasImageSource = interpFrame ?? video;
 
   // Active clip's render region: crop window (fractions of the source),
   // quarter-turn rotation and mirror flips. Cover-fit keeps the region free
@@ -848,7 +876,7 @@ async function drawFrame(
   // Chroma key + HSL/Curves grade — single scratch pass per draw; backdrop and
   // person pass reuse it. Pixel passes must happen before the CSS-filter draw.
   const gradeNeeded = hasColorGrade(regionClip);
-  let frameSource: CanvasImageSource = video;
+  let frameSource: CanvasImageSource = pictureSource;
   if (regionClip && (regionClip.chromaKey || gradeNeeded)) {
     const { canvas, ctx: kctx } = getKeyScratch();
     if (canvas.width !== vw || canvas.height !== vh) {
@@ -856,7 +884,7 @@ async function drawFrame(
       canvas.height = vh;
     }
     kctx.clearRect(0, 0, vw, vh);
-    kctx.drawImage(video, 0, 0, vw, vh);
+    kctx.drawImage(pictureSource, 0, 0, vw, vh);
     try {
       const img = kctx.getImageData(0, 0, vw, vh);
       if (regionClip.chromaKey) applyChromaKey(img, regionClip.chromaKey);
@@ -864,7 +892,7 @@ async function drawFrame(
       kctx.putImageData(img, 0, 0);
       frameSource = canvas;
     } catch {
-      frameSource = video; // cross-origin taint — skip pixel passes, keep export alive
+      frameSource = pictureSource; // cross-origin taint — skip pixel passes, keep export alive
     }
   }
 
@@ -1063,7 +1091,7 @@ async function drawFrame(
     const cutScratch = document.createElement('canvas');
     const cutCtx = cutScratch.getContext('2d');
     const ok = cutCtx
-      ? await drawCutout(ctx, activeClip, video, sourceT, frameW, frameH, cutScratch, cutCtx, (target) => paintFrame(target))
+      ? await drawCutout(ctx, activeClip, pictureSource as HTMLVideoElement, sourceT, frameW, frameH, cutScratch, cutCtx, (target) => paintFrame(target))
       : false;
     if (!ok) {
       // No mask (offline / unsupported) — draw the normal frame so the export
@@ -1161,7 +1189,7 @@ async function drawFrame(
 
   // ── Person isolation pass ─────────────────────────────────────────────────
   if (needPersonPass) {
-    const mask = await getPersonMask(video, sourceT * 1000);
+    const mask = await getPersonMask(pictureSource as HTMLVideoElement, sourceT * 1000);
     if (mask) {
       const pw = 256;
       const ph = Math.max(1, Math.round(256 / srcAspect));

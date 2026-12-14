@@ -22,6 +22,7 @@ import { buildSurpriseEdit } from '../lib/timeline/surprise';
 import { generateAutoZooms, generateClickZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { uid } from '../lib/captions/srt';
 import { clearAllMotionKnots, clearAudioProcessing } from '../lib/audio/runtime';
+import { clearAllInterpolatedClips, clearFrameCache } from '../lib/fx/frameInterp';
 
 export interface Toast {
   id: string;
@@ -144,6 +145,8 @@ function reducer(state: StudioState, action: Action): StudioState {
       // export.
       clearAllMotionKnots();
       clearAudioProcessing();
+      clearAllInterpolatedClips();
+      clearFrameCache();
       return {
         ...state,
         project,

@@ -586,6 +586,16 @@ export function setClipStabilization(project: Project, clipId: string, stab: Sta
   return { ...project, clips: project.clips.map((c) => (c.id === clipId ? { ...c, stabilize: next } : c)) };
 }
 
+// ── Frame interpolation (VN Optical Flow) ──────────────────────────────────
+/**
+ * Record that a clip was interpolated (or clear it). The synthesised frames
+ * themselves stay in the runtime registry, keyed by clip id — this only flips
+ * the flag so preview and export agree that the pass ran.
+ */
+export function setClipFlow(project: Project, clipId: string, flow: { targetFps: number; sourceFps: number } | null): Project {
+  return { ...project, clips: project.clips.map((c) => (c.id === clipId ? { ...c, flow } : c)) };
+}
+
 // ── Text templates ─────────────────────────────────────────────────────────
 export function setTextTemplate(project: Project, template: TextTemplate | null): Project {
   return { ...project, textTemplate: template };

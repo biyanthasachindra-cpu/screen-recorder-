@@ -12,18 +12,18 @@ Date: 2026-12-02 · branch `arena/1670843c-screen-recorder`
 
 | Status | Count |
 | --- | --- |
-| Built and exporting | 23 |
-| Not implemented | 1 |
+| Built and exporting | 24 |
+| Not implemented | 0 |
 
-**Missing: Frame Interpolation.** Everything else in the menu is real and
-reaches the exported file.
+**All 24 menu features are built and reach the exported file.** Frame
+Interpolation is the newest — see the row below and the notes at the end.
 
 ## Video
 
 | Feature | Status | Evidence |
 | --- | --- | --- |
 | Stories | **Built** | `lib/timeline/story.ts` — presets, sections, beats; "Build timeline" emits ordinary clips + caption titles, so the export path handles it unchanged |
-| Frame Interpolation | **Not implemented** | No frame synthesis anywhere. Every `interpolat` hit is unrelated (audio resampling in `audio/effects.ts`, LUT sampling in `fx/lut.ts`). Nearest thing is the optional 60 fps export setting, which duplicates frames rather than synthesising them |
+| Frame Interpolation | **Built** | `lib/fx/flow.ts` (block-matching optical flow) + `lib/fx/frameInterp.ts`: per-clip target rate 30/50/60, synthesises in-between frames by warping each neighbour along the motion field and blending, stores them as WebP blobs. Preview draws the synthesised frame on an overlay canvas; the exporter substitutes it for the live frame. Duration and audio timing are unchanged |
 | Main Track Mode | **Built** | `lib/timeline/mainTrack.ts` — Quick closes gaps, Pro keeps absolute timestamps, auto-ripple, main-track position. Gaps render on the timeline and paint the backdrop in export |
 | Mosaic | **Built** | `lib/fx/mosaic.ts` — pixel/blur/hex/triangle regions that track the frame; `exporter.ts` imports `activeMosaic` / `drawMosaicRegions` |
 | Video Stabilizer | **Built** | `lib/fx/stabilize.ts` — motion knots + crop scale; `exporter.ts` uses `motionAt` and `stabilizationScale` |
@@ -59,9 +59,15 @@ reaches the exported file.
 
 ## Notes
 
-- **Frame Interpolation** is the one item that would need real work. A credible
-  implementation needs motion estimation between frames (optical flow), which
-  cannot be faked with frame duplication. It is not attempted here.
+- **Frame Interpolation** is built (since this audit's second pass). It is a
+  real optical-flow implementation rather than frame duplication: a block
+  matching estimator recovers motion between neighbours and each synthetic
+  frame is a warp-and-blend of the two real ones. Textured areas gain genuine
+  motion compensation; flat areas fall back to a straight blend (a block with no
+  texture cannot be matched, so no vector is invented). Verified end-to-end:
+  exported 60 fps frames are all distinct (`dA→M 4.04, dM→B 2.23` about a
+  `dA→B 2.25` source step) while a plain 60 fps export duplicates them
+  (`0.013` ≈ identical).
 - **Main Track Mode** is now built. The real VN semantics are a timeline
   behaviour (Quick/Pro, auto-ripple, position), not a clip pin as first noted;
   the audit was corrected after reading VN's own documentation.

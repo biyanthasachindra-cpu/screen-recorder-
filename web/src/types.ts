@@ -154,6 +154,18 @@ export interface VideoClip {
   cutout?: CutoutSettings | null; // person cutout: seamless backdrop or transparent subject
   /** Imported .cube LUT applied to this clip (Capify / Resolve style). */
   lut?: LutSetting | null;
+  /**
+   * Frame interpolation (VN "Optical Flow"): the clip was processed to play at
+   * `targetFps` with synthesised in-between frames. The frames themselves live
+   * in the runtime registry (they are blobs), so this only records that the
+   * pass ran and at what rate.
+   */
+  flow?: ClipFlow | null;
+}
+
+export interface ClipFlow {
+  targetFps: number;
+  sourceFps: number;
 }
 
 /** A `.cube` LUT attached to a clip. The table lives in a runtime cache. */

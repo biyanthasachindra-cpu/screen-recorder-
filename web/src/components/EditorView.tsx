@@ -78,6 +78,7 @@ import { SHAPES, shapeThumbnail, SHAPE_DEFAULT_COLOR } from '../lib/overlays/sha
 import { readGiphyKey, writeGiphyKey, searchGiphyStickers, GiphyError, type GiphySticker } from '../lib/overlays/giphy';
 import { drawOverlays, drawPipSampled } from '../lib/overlays/render';
 import { drawCursor, hasCursor } from '../lib/fx/cursor';
+import { frameBitmap, frameIndexAt, getInterpolatedClip, interpolationIsCurrent, interpolateClip, resolveTargetFps, clearInterpolatedClip, clearFrameCache, detectSourceFps } from '../lib/fx/frameInterp';
 import { sampleKeyframes, hasPropertyKeyframes } from '../lib/timeline/keyframes';
 import KeyframePanel from './KeyframePanel';
 import { CaptionStack } from './CaptionPreview';
@@ -103,7 +104,7 @@ import { VOICE_EFFECTS, processClipAudio, audioEffectsActive, audioEffectsKey } 
 import { detectBeats } from '../lib/audio/beat';
 import { autoCutToBeats, DEFAULT_BEAT_CUT } from '../lib/timeline/beatCut';
 import { TEMPLATE_LIBRARY, createTemplate, defaultSlotText } from '../lib/text/templates';
-import { setClipMask, setClipStabilization, setReframeFocus, setReframeFocusMap, setTextTemplate, updateTemplateSlot, setAudioEffects, setKeyframeEase, setKeyframeCurve } from '../lib/timeline/project';
+import { setClipMask, setClipStabilization, setClipFlow, setReframeFocus, setReframeFocusMap, setTextTemplate, updateTemplateSlot, setAudioEffects, setKeyframeEase, setKeyframeCurve } from '../lib/timeline/project';
 import { drawTextTemplate } from '../lib/text/renderTemplate';
 import { SPLIT_LAYOUTS, ensureSplit } from '../lib/fx/splitScreen';
 import { MOSAIC_STYLES, newMosaicRegion, activeMosaic, mosaicCss } from '../lib/fx/mosaic';
@@ -1075,6 +1076,7 @@ export default function EditorView() {
     [activeClip?.hsl, activeClip?.curves, activeClip?.lut?.id, activeClip?.lut?.strength],
   );
   const gradeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const interpCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hslChannel, setHslChannel] = useState<keyof ClipHsl>('master');
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
@@ -1305,6 +1307,52 @@ export default function EditorView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gradeNeeded, playing, activeClip?.id, clipFilterStr, previewLookStr, gradeSignature]);
 
+  // ── Interpolated clip preview (VN Optical Flow) ───────────────────────────
+  // The <video> keeps playing underneath (it drives the clock and the audio),
+  // and this canvas covers it with the synthesised frame for the current
+  // instant — the same frames the exporter draws.
+  const interpReady = Boolean(activeClip && interpolationIsCurrent(activeClip));
+  useEffect(() => {
+    if (!interpReady) return;
+    let raf = 0;
+    let busy = false;
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      if (busy) return;
+      const video = videoRef.current;
+      const canvas = interpCanvasRef.current;
+      if (!video || !canvas || video.readyState < 2) return;
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!vw || !vh) return;
+      if (canvas.width !== vw || canvas.height !== vh) {
+        canvas.width = vw;
+        canvas.height = vh;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const clipNow = clipAtTime(project.clips, tRef.current).clip;
+      const interp = clipNow && interpolationIsCurrent(clipNow) ? getInterpolatedClip(clipNow.id) : null;
+      if (!clipNow || !interp) return;
+      const offset = tRef.current - clipNow.timelineStart;
+      const index = frameIndexAt(interp, offset);
+      busy = true;
+      void frameBitmap(interp, index)
+        .then((bitmap) => {
+          ctx.drawImage(bitmap, 0, 0, vw, vh);
+        })
+        .catch(() => {
+          /* fall back to the live video frame underneath */
+        })
+        .finally(() => {
+          busy = false;
+        });
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [interpReady, activeClip?.id, playing]);
+
   // ── Overlays (stickers/GIFs/shapes): preview canvas + drag handling ───────
   const hasOverlays = project.overlays.length > 0 || (project.pip ?? []).length > 0 || Boolean(project.textTemplate);
   useEffect(() => {
@@ -1411,6 +1459,9 @@ export default function EditorView() {
 
   // ── Batch 13 state: masks, stabilisation, templates, audio fx, beats ──────
   const [stabBusy, setStabBusy] = useState(false);
+  const [flowBusy, setFlowBusy] = useState(false);
+  const [flowProgress, setFlowProgress] = useState(0);
+  const [flowTarget, setFlowTarget] = useState<number>(60);
   const [reframeBusy, setReframeBusy] = useState(false);
   const [fxBusy, setFxBusy] = useState(false);
   const [beatBusy, setBeatBusy] = useState(false);
@@ -1453,6 +1504,43 @@ export default function EditorView() {
     } finally {
       setStabBusy(false);
     }
+  };
+
+  // ── Frame interpolation (VN Optical Flow) ─────────────────────────────────
+  const runFrameInterp = async () => {
+    const clip = project.clips.find((c) => c.id === selectedClipId);
+    const video = videoRef.current;
+    if (!clip || !video) { toast('warn', 'Select a clip first'); return; }
+    const requested = flowTarget;
+    setFlowBusy(true);
+    setFlowProgress(0);
+    try {
+      // Ask the browser what rate this clip really is; do not assume 30.
+      const detected = await detectSourceFps(video);
+      const sourceFps = detected ?? 30;
+      const result = await interpolateClip({
+        clipId: clip.id,
+        video,
+        sourceStart: clip.sourceStart,
+        sourceEnd: clip.sourceEnd,
+        sourceFps,
+        targetFps: requested,
+        onProgress: (p) => setFlowProgress(p),
+      });
+      mutateProject((pr) => setClipFlow(pr, clip.id, { targetFps: result.targetFps, sourceFps: result.sourceFps }));
+      toast('success', `Interpolated to ${result.targetFps} fps — ${result.frames.length} frames ready for preview and export`);
+    } catch (e) {
+      toast('error', e instanceof Error ? e.message : 'Frame interpolation failed');
+    } finally {
+      setFlowBusy(false);
+    }
+  };
+
+  const clearFrameInterp = () => {
+    if (!selectedClipId) return;
+    clearInterpolatedClip(selectedClipId);
+    clearFrameCache(selectedClipId);
+    mutateProject((pr) => setClipFlow(pr, selectedClipId, null));
   };
 
   const clearStabilize = () => {
@@ -2080,6 +2168,7 @@ export default function EditorView() {
                     style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', filter: previewLookStr ?? clipFilterStr }}
                   />
                   {gradeNeeded && <canvas ref={gradeCanvasRef} data-testid="grade-canvas" style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
+                  {interpReady && <canvas ref={interpCanvasRef} data-testid="interp-canvas" style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', zIndex: 3, pointerEvents: 'none' }} aria-hidden />}
                 </div>
               ) : (
                 <video
@@ -2090,6 +2179,14 @@ export default function EditorView() {
                   onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
                   data-testid="base-video"
                   style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000', filter: previewLookStr ?? clipFilterStr }}
+                />
+              )}
+              {!region && interpReady && (
+                <canvas
+                  ref={interpCanvasRef}
+                  data-testid="interp-canvas"
+                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', zIndex: 3, pointerEvents: 'none' }}
+                  aria-hidden
                 />
               )}
             </div>
@@ -3856,6 +3953,69 @@ export default function EditorView() {
           <p className="faint" style={{ fontSize: 9, lineHeight: 1.4, marginTop: 4 }}>
             Estimates camera motion, then counters it with a small zoom so no borders show. Best on shake, not on deliberate pans.
           </p>
+        </div>
+
+        {/* Frame interpolation — VN [Video Quality] → [Optical Flow] */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Sparkles size={12} /> Frame interpolation</div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>
+            {[30, 50, 60].map((f) => (
+              <button
+                key={f}
+                data-testid={`flow-fps-${f}`}
+                className={`btn btn-sm ${flowTarget === f ? 'btn-gold' : 'btn-ghost'}`}
+                style={{ flex: 1, fontSize: 10 }}
+                onClick={() => setFlowTarget(f)}
+                title={`Interpolate this clip to ${f} fps`}
+              >
+                {f} fps
+              </button>
+            ))}
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <button
+              className="btn btn-sm btn-ghost"
+              style={{ flex: 1 }}
+              data-testid="flow-run"
+              onClick={runFrameInterp}
+              disabled={flowBusy || !selectedClip}
+            >
+              <Sparkles size={11} /> {flowBusy ? `Interpolating… ${Math.round(flowProgress * 100)}%` : interpolationIsCurrent(selectedClip ?? { id: '' }) ? 'Re-interpolate' : selectedClip?.flow ? 'Re-interpolate (frames stale)' : 'Interpolate clip'}
+            </button>
+            {selectedClip?.flow && (
+              <button className="btn btn-sm btn-ghost" onClick={clearFrameInterp} title="Remove interpolation" data-testid="flow-clear">
+                <Trash2 size={11} />
+              </button>
+            )}
+          </div>
+          {flowBusy && (
+            <div style={{ height: 4, background: 'var(--border)', borderRadius: 2, marginTop: 6, overflow: 'hidden' }}>
+              <div style={{ width: `${Math.round(flowProgress * 100)}%`, height: '100%', background: 'var(--gold)' }} />
+            </div>
+          )}
+          {selectedClip?.flow && interpolationIsCurrent(selectedClip) && (
+            <p className="faint" style={{ fontSize: 9, lineHeight: 1.4, marginTop: 6 }} data-testid="flow-status">
+              Playing at {selectedClip.flow.targetFps} fps — in-between frames synthesised from motion. Timeline length and audio are unchanged.
+            </p>
+          )}
+          {selectedClip?.flow && !interpolationIsCurrent(selectedClip) && (
+            <p className="faint" style={{ fontSize: 9, lineHeight: 1.4, marginTop: 6, color: 'var(--warn, #e0a030)' }} data-testid="flow-stale">
+              The frames for this clip were cleared or its trim changed — run interpolation again, or the clip plays and exports at its source rate.
+            </p>
+          )}
+          {!selectedClip?.flow && !flowBusy && (
+            <p className="faint" style={{ fontSize: 9, lineHeight: 1.4, marginTop: 4 }}>
+              Analyses movement between frames and synthesises the ones in between, so smooth slow-motion and 30→60 fps footage stop stuttering. Processing runs offline in your browser.
+            </p>
+          )}
+          {selectedClip && resolveTargetFps(selectedClip.flow?.sourceFps ?? 30, flowTarget) == null && (
+            <p className="faint" style={{ fontSize: 9, lineHeight: 1.4, marginTop: 4, color: 'var(--warn, #e0a030)' }}>
+              This clip is already {selectedClip.flow?.sourceFps ?? 30} fps — pick a higher target, or there are no frames to add.
+            </p>
+          )}
+          {!selectedClip && (
+            <p className="faint" style={{ fontSize: 9, lineHeight: 1.4, marginTop: 4 }}>Select a clip to interpolate it.</p>
+          )}
         </div>
 
         {/* Chroma key — key out green/blue screen footage (export-time) */}
