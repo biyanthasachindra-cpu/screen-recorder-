@@ -47,6 +47,7 @@ export default function CaptionsView() {
     setCaptions,
     updateWord,
     applyStyleToAll,
+    applyStyleToSegments,
     removeSegment,
     buildSecondaryLayer,
     mutateProject,
@@ -57,6 +58,10 @@ export default function CaptionsView() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [t, setT] = useState(0);
   const [fontPreviewId, setFontPreviewId] = useState<string>('');
+  // Multi-select: tick lines then restyle just those in one undo step (the
+  // style grid becomes "Editing N lines"); with none ticked it still applies
+  // to every line of the layer, as before.
+  const [pickedSegs, setPickedSegs] = useState<string[]>([]);
   const [playing, setPlaying] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [progress, setProgress] = useState<{ file?: string; pct?: number; status: string } | null>(null);
@@ -661,6 +666,9 @@ export default function CaptionsView() {
             </div>
           </div>
           <div className="category-tabs" style={{ margin: '10px 0' }}>
+            {pickedSegs.length > 0 && (
+              <button className="category-tab" onClick={() => setPickedSegs([])} title="Clear the caption selection">Clear selection ({pickedSegs.length})</button>
+            )}
             {['All', ...STYLE_CATEGORIES].map((c) => (
               <button key={c} className="category-tab" data-active={category === c} onClick={() => setCategory(c)}>
                 {c}
@@ -672,7 +680,15 @@ export default function CaptionsView() {
               <button
                 key={style.id}
                 className={`style-card ${activeStyleId === style.id ? 'active' : ''}`}
-                onClick={() => { applyStyleToAll(style.id, 'primary'); toast('success', `Style “${style.name}” applied to all caption lines`); }}
+                onClick={() => {
+                  if (pickedSegs.length > 0) {
+                    applyStyleToSegments(pickedSegs, style.id);
+                    toast('success', `Style “${style.name}” applied to ${pickedSegs.length} selected line${pickedSegs.length === 1 ? '' : 's'}`);
+                  } else {
+                    applyStyleToAll(style.id, 'primary');
+                    toast('success', `Style “${style.name}” applied to all caption lines`);
+                  }
+                }}
                 title={`${style.name} · ${style.category}`}
               >
                 <span
@@ -737,6 +753,14 @@ export default function CaptionsView() {
             return (
               <div key={seg.id} className="segment-row" data-active={segActive}>
                 <div className="segment-head">
+                  <input
+                    type="checkbox"
+                    data-testid="caption-pick"
+                    aria-label={`Select caption line ${(seg.words[0]?.text ?? '').slice(0, 20)}`}
+                    checked={pickedSegs.includes(seg.id)}
+                    onChange={(e) => setPickedSegs((prev) => (e.target.checked ? [...prev, seg.id] : prev.filter((x) => x !== seg.id)))}
+                    style={{ marginRight: 4 }}
+                  />
                   <button className="seg-time" onClick={() => seekTo(seg.words[0]?.start ?? 0)} title="Jump to line" style={{ textDecoration: 'underline dotted' }}>
                     {formatClock(seg.words[0]?.start ?? 0)} → {formatClock(seg.words[seg.words.length - 1]?.end ?? 0)}
                   </button>

@@ -223,6 +223,7 @@ export interface StudioContextValue {
   updateWord: (segmentId: string, wordId: string, patch: Partial<CaptionSegment['words'][number]>) => void;
   applyStyleToAll: (styleId: string, layer?: 'primary' | 'secondary') => void;
   applyStyleToSegment: (segmentId: string, styleId: string) => void;
+  applyStyleToSegments: (segmentIds: string[], styleId: string) => void;
   buildSecondaryLayer: () => void;
   setLayerStyle: (layer: 'primary' | 'secondary', styleId: string) => void;
   removeSegment: (segmentId: string) => void;
@@ -326,6 +327,18 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [mutateProject],
   );
 
+  // Restyle a set of caption lines in one undo step (multi-select restyle).
+  const applyStyleToSegments = useCallback(
+    (segmentIds: string[], styleId: string) => {
+      const ids = new Set(segmentIds);
+      mutateProject((p) => ({
+        ...p,
+        captions: p.captions.map((seg) => (ids.has(seg.id) ? { ...seg, styleId } : seg)),
+      }));
+    },
+    [mutateProject],
+  );
+
   const setLayerStyle = useCallback(
     (layer: 'primary' | 'secondary', styleId: string) => applyStyleToAll(styleId, layer),
     [applyStyleToAll],
@@ -411,6 +424,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       updateWord,
       applyStyleToAll,
       applyStyleToSegment,
+      applyStyleToSegments,
       buildSecondaryLayer,
       setLayerStyle,
       removeSegment,
@@ -420,7 +434,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       addClickZooms,
       importBlob,
     }),
-    [state, setStep, toast, dismissToast, loadSource, setProjectName, mutateProject, replaceProject, splitAtTime, deleteClip, trimClipAction, selectClip, undo, redo, setSettings, setExportSettings, setCaptions, updateWord, applyStyleToAll, applyStyleToSegment, buildSecondaryLayer, setLayerStyle, removeSegment, surpriseMe, generateZooms, clearAutoZooms],
+    [state, setStep, toast, dismissToast, loadSource, setProjectName, mutateProject, replaceProject, splitAtTime, deleteClip, trimClipAction, selectClip, undo, redo, setSettings, setExportSettings, setCaptions, updateWord, applyStyleToAll, applyStyleToSegment, applyStyleToSegments, buildSecondaryLayer, setLayerStyle, removeSegment, surpriseMe, generateZooms, clearAutoZooms],
   );
 
   return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>;

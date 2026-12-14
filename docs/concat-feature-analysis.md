@@ -158,7 +158,7 @@ are in our architecture:
 | 4 | **Razor tool** (`B`) | **Built.** Tray toggle, col-resize cursor, click a clip to split at that frame; picks the topmost item under the pointer. |
 | 5 | **Snap to edges** | **Built.** Drags snap the clip head *and* tail to the playhead, markers and other clips; trims snap their edge. Tray toggle + `N`; a badge says what it caught. |
 | 6 | **Keyframe dopesheet + curve editor** | **Built** (`KeyframeCurves.tsx`). A row per keyed property with draggable diamonds (retime), a value-over-time SVG curve for the selected property, per-key ease buttons and **Custom** cubic-Bézier handles dragged in the SVG. Replaces the old flat list for overlays and PiP. |
-| 7 | **Multi-select captions → restyle all** | **Not built.** Restyling all captions of a layer already exists (`applyStyleToAll`), but per-selection multi-restyle was not added this pass. |
+| 7 | **Multi-select captions → restyle all** | **Built.** A checkbox per caption line; tick lines and the style grid restyles exactly those in one undo step (`applyStyleToSegments`); with nothing ticked it still restyles the whole layer. Browser-verified: ticking lines 2–3 leaves line 1's style unchanged. |
 | 8 | **Auto bitrate from resolution/fps** | **Built.** `autoBitrate` follows 5/8/16/40 Mbps at 720/1080/1440/4K, ×1.5 above 30 fps, ×0.7 HEVC, ×0.55 AV1, ×1.25 at 10-bit; a typed bitrate wins; the sheet shows and lets you move it. |
 | 9 | **Track lock** | **Built.** Lock icon on V1 and every extra lane; a locked V1 refuses drags and cuts with a notice. |
 | 10 | **Save video frame as PNG/JPG** | **Already existed.** Frame lane → click to download (`captureFrameNow`, `captureFrameAt`). |
@@ -178,8 +178,8 @@ are in our architecture:
   device" unless the browser exposes those encoders (Chromium in this sandbox
   does not encode HEVC). The export raises a clear error instead of silently
   writing H.264. 10-bit is a request; MediaRecorder may still write 8-bit.
-- **Merge, multi-select caption restyle, autosave, voice cloning, multiple
-  timelines and smart brush** are recorded above as *not built*, not claimed.
+- **Merge, autosave, voice cloning, multiple timelines and smart brush** are
+  recorded above as *not built*, not claimed.
 - **Panel-layout / tab-level UI was not rebuilt**; this pass adds the timeline
   vocabulary, the keyframe curve editor, mask shapes, the meter, codec and
   bitrate handling, and audio detach — inside the existing panel layout.
