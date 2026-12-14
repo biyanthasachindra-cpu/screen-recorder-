@@ -10,6 +10,8 @@ import { createClipFromSource, splitClipAt, emptyProject, deleteClipRipple, trim
 import { FILTER_PRESETS, composeClipFilter, adjustCss, ADJUST_DEFAULTS } from '../src/lib/fx/color';
 import { setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor } from '../src/lib/timeline/project';
 import { applyChromaKey, parseHexColor, CHROMA_DEFAULTS } from '../src/lib/fx/chromaKey';
+import { rasterizeBrush, applyBrushMask, hasBrush, frameToSource, sourceToFrame, appendStrokePoint } from '../src/lib/fx/brush';
+import { buildMergePlan, applyMergedClip } from '../src/lib/timeline/merge';
 import { speechIntervals, silenceRanges, mapTimeThroughCuts, removeSilences } from '../src/lib/timeline/silenceCut';
 import { estimateF0, segmentFeatures, clusterTwoSpeakers, assignSpeakers } from '../src/lib/captions/diarize';
 import { buildCurveLut, applyColorGrade, hasColorGrade, defaultCurves, defaultHsl, identityCurve } from '../src/lib/fx/colorGrade';
@@ -45,6 +47,7 @@ import { createTemplate, slotAt as templateSlotAt } from '../src/lib/text/templa
 import { setClipMask, setAudioEffects, updateTemplateSlot, setKeyframeEase, setKeyframeCurve } from '../src/lib/timeline/project';
 import { joinContiguousClips } from '../src/lib/timeline/project';
 import { autosaveInfo, restoreAutosave, autosaveProject, clearAutosave, savedAgoLabel } from '../src/lib/timeline/autosave';
+import { addTimeline, switchTimeline, renameTimeline, deleteTimeline, listTimelines, activeTimelineId, activeTimelineName } from '../src/lib/timeline/variants';
 import { addTrackItem, moveTrackItemToTrack, setTrackFlag, itemsAt, splitTrackItem, tracksDuration, videoTracksTopDown, defaultTracks, trackKind } from '../src/lib/timeline/tracks';
 import { SPLIT_LAYOUTS, splitRects } from '../src/lib/fx/splitScreen';
 import { newAdjustmentLayer, adjustmentFilterCss, adjustmentTint, activeAdjustments } from '../src/lib/fx/adjust';
@@ -1575,4 +1578,246 @@ pending.push((async () => {
   applyChromaKey(far, { ...base, spill: 1 });
   ok('a far pixel keeps its colour', far.data[0] === 200 && far.data[1] === 40 && far.data[2] === 200);
   ok('the default spill is exposed in the UI model', (CHROMA_DEFAULTS.spill ?? 0) > 0);
+}
+
+// 25) Several timelines per project — park/switch/add/delete round-trips
+{
+  const base = emptyProject('Multi');
+  const withSource: Project = {
+    ...base,
+    sourceUrl: 'blob:src',
+    sourceName: 'clip.mp4',
+    sourceDuration: 12,
+    duration: 12,
+    clips: [{ id: 'c1', name: 'clip.mp4', sourceUrl: 'blob:src', sourceStart: 0, sourceEnd: 12, timelineStart: 0 }],
+    captions: [{ id: 'cap1', text: 'hello', start: 0, end: 1, words: [], layer: 'primary', styleId: 'classic-white' } as CaptionSegment],
+  };
+
+  const two = addTimeline(withSource);
+  ok('addTimeline creates a second timeline', listTimelines(two).length === 2);
+  ok('new timeline is active', listTimelines(two)[0].active || listTimelines(two)[1].active);
+  ok('previous timeline was parked with its clips', (two.timelines ?? []).some((v) => v.state.clips.length === 1));
+  ok('new timeline starts with a fresh source clip', two.clips.length === 1 && two.clips[0].id !== 'c1');
+  ok('new timeline keeps the source', two.clips[0].sourceUrl === 'blob:src');
+  ok('new timeline has no captions', two.captions.length === 0);
+  ok('duration reset to source length', Math.abs(two.duration - 12) < 1e-9);
+
+  // Edit the new timeline, then switch back — the edit must not leak.
+  const edited = { ...two, captions: [{ id: 'cap2', text: 'second', start: 0, end: 1, words: [], layer: 'primary', styleId: 'classic-white' } as CaptionSegment] };
+  const firstId = listTimelines(edited).find((t) => !t.active)!.id;
+  const back = switchTimeline(edited, firstId);
+  ok('switch restores the first timeline verbatim', back.captions.length === 1 && back.captions[0].id === 'cap1');
+  ok('switch parks the edited timeline', (back.timelines ?? []).some((v) => v.state.captions[0]?.id === 'cap2'));
+  ok('switch sets activeTimelineId', activeTimelineId(back) === firstId);
+  ok('switching to the active id is a no-op', switchTimeline(back, firstId) === back);
+
+  const again = switchTimeline(back, edited.activeTimelineId!);
+  ok('round-trip returns the second timeline state', again.captions[0]?.id === 'cap2');
+
+  const renamed = renameTimeline(again, again.activeTimelineId!, 'Rough cut');
+  ok('rename active timeline', activeTimelineName(renamed) === 'Rough cut');
+  const inactiveId = listTimelines(renamed).find((t) => !t.active)!.id;
+  const renamed2 = renameTimeline(renamed, inactiveId, 'Alt ending');
+  ok('rename inactive timeline', listTimelines(renamed2).some((t) => t.name === 'Alt ending'));
+  ok('empty rename is ignored', renameTimeline(renamed, inactiveId, '   ') === renamed);
+
+  const activeId = activeTimelineId(renamed2);
+  const refused = deleteTimeline(renamed2, activeId);
+  ok('cannot delete the active timeline', refused === renamed2);
+  const thinned = deleteTimeline(renamed2, inactiveId);
+  ok('delete removes an inactive timeline', listTimelines(thinned).length === 1);
+  ok('delete keeps the active state', thinned.captions[0]?.id === 'cap2');
+
+  const three = addTimeline(addTimeline(withSource));
+  ok('third timeline gets a unique name', new Set(listTimelines(three).map((t) => t.name)).size === 3);
+  ok('switch to an unknown id is a no-op', switchTimeline(three, 'nope') === three);
+}
+
+// 26) Smart brush — rasterisation, colour-constrained removal, paint mapping
+{
+  // Single-point stroke: full coverage at the centre, none far away.
+  const one = rasterizeBrush([{ points: [{ x: 0.5, y: 0.5 }], radius: 0.1, feather: 0 }], 100, 100);
+  ok('brush covers the painted centre', one.coverage[50 * 100 + 50] === 1);
+  ok('brush leaves distant pixels alone', one.coverage[10 * 100 + 10] === 0);
+
+  // Feathered edge: between inner radius and radius the coverage ramps.
+  const soft = rasterizeBrush([{ points: [{ x: 0.5, y: 0.5 }], radius: 0.1, feather: 0.35 }], 100, 100);
+  ok('brush edge ramps instead of stepping', soft.coverage[50 * 100 + 59] > 0 && soft.coverage[50 * 100 + 59] < 1);
+
+  // Colour-constrained removal: 10×4 frame, 8 green columns + 2 red columns,
+  // one stroke over everything with tolerance 0.35 → the background (the
+  // dominant colour under the stroke) goes, the red subject survives.
+  const w = 10;
+  const h = 4;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const red = x >= 8;
+      data[i] = red ? 255 : 0;
+      data[i + 1] = red ? 0 : 255;
+      data[i + 2] = 0;
+      data[i + 3] = 255;
+    }
+  }
+  const img = { data, width: w, height: h } as unknown as ImageData;
+  applyBrushMask(img, {
+    strokes: [{ points: [{ x: 0.5, y: 0.5 }], radius: 2, feather: 0 }],
+    tolerance: 0.35,
+    feather: 0.4,
+  });
+  let greenGone = true;
+  let redKept = true;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const a = img.data[(y * w + x) * 4 + 3];
+      if (x < 8 && a !== 0) greenGone = false;
+      if (x >= 8 && a !== 255) redKept = false;
+    }
+  }
+  ok('brush removes the painted background colour', greenGone);
+  ok('brush keeps a subject colour that differs', redKept);
+
+  // Multi-colour background: a stroke across TWO colour bars (50/50 split)
+  // must remove both — the plain mean sits between them and matches nothing,
+  // so dominant colour clusters carry the removal.
+  const bars = { data: new Uint8ClampedArray(10 * 4 * 4), width: 10, height: 4 } as unknown as ImageData;
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 10; x++) {
+      const j = (y * 10 + x) * 4;
+      const blue = x >= 5;
+      bars.data[j] = blue ? 0 : 255;
+      bars.data[j + 1] = blue ? 0 : 255;
+      bars.data[j + 2] = blue ? 255 : 0;
+      bars.data[j + 3] = 255;
+    }
+  }
+  applyBrushMask(bars, {
+    strokes: [{ points: [{ x: 0.5, y: 0.5 }], radius: 2, feather: 0 }],
+    tolerance: 0.35,
+    feather: 0.4,
+  });
+  let barsGone = true;
+  for (let i = 3; i < bars.data.length; i += 4) if (bars.data[i] !== 0) barsGone = false;
+  ok('brush removes both colours of a two-bar background', barsGone);
+
+  // No-op guards.
+  const untouched = { data: new Uint8ClampedArray([1, 2, 3, 255]), width: 1, height: 1 } as unknown as ImageData;
+  applyBrushMask(untouched, null);
+  ok('null brush leaves pixels untouched', untouched.data[3] === 255 && untouched.data[0] === 1);
+  ok('hasBrush is false without strokes', !hasBrush(null) && !hasBrush({ brush: { strokes: [], tolerance: 0.3, feather: 0.4 } }));
+  ok(
+    'hasBrush detects committed strokes',
+    hasBrush({ brush: { strokes: [{ points: [{ x: 0, y: 0 }], radius: 0.1, feather: 0.3 }], tolerance: 0.3, feather: 0.4 } }),
+  );
+
+  // Paint mapping: identity layout, out-of-video rejection, and round-trips
+  // through flip / quarter-turn rotation / stabilisation.
+  const id = {
+    frameW: 100, frameH: 100, videoLeft: 0, videoTop: 0, videoW: 100, videoH: 100,
+    rot: 0, flipH: false, flipV: false, stabZoom: 1, stabShiftX: 0, stabShiftY: 0,
+  };
+  const c = frameToSource(id, 50, 50);
+  ok('identity layout maps the centre', !!c && Math.abs(c.x - 0.5) < 1e-9 && Math.abs(c.y - 0.5) < 1e-9);
+  ok('points off the video map to null', frameToSource(id, -5, 50) === null);
+
+  const flip = { ...id, videoLeft: 10, videoW: 80, flipH: true };
+  const fp = sourceToFrame(flip, 0.25, 0.5);
+  const fb = frameToSource(flip, fp.x, fp.y);
+  ok('flip round-trips paint coordinates', !!fb && Math.abs(fb.x - 0.25) < 1e-9 && Math.abs(fb.y - 0.5) < 1e-9);
+
+  const rot = { ...id, rot: 90 };
+  const rp = sourceToFrame(rot, 0.2, 0.3);
+  const rb = frameToSource(rot, rp.x, rp.y);
+  ok('90° rotation round-trips paint coordinates', !!rb && Math.abs(rb.x - 0.2) < 1e-9 && Math.abs(rb.y - 0.3) < 1e-9);
+
+  const stab = { ...id, stabZoom: 2, stabShiftX: 5 };
+  const sp = sourceToFrame(stab, 0.5, 0.5);
+  const sb = frameToSource(stab, sp.x, sp.y);
+  ok('stabilisation round-trips paint coordinates', !!sb && Math.abs(sb.x - 0.5) < 1e-9 && Math.abs(sb.y - 0.5) < 1e-9);
+
+  // Stroke point hygiene: first point always lands, near-duplicates are dropped.
+  const pts: { x: number; y: number }[] = [];
+  ok('first paint point is accepted', appendStrokePoint(pts, { x: 0.1, y: 0.1 }));
+  ok('near-duplicate paint points are dropped', !appendStrokePoint(pts, { x: 0.101, y: 0.1 }));
+  ok('distant paint points are accepted', appendStrokePoint(pts, { x: 0.2, y: 0.1 }) && pts.length === 2);
+}
+
+// 27) Cross-file merge — plan building and the swap-to-new-clip fold
+{
+  const mkClip = (id: string, url: string, start: number, dur: number): VideoClip => ({
+    id,
+    name: id,
+    sourceUrl: url,
+    sourceStart: 0,
+    sourceEnd: dur,
+    timelineStart: start,
+  });
+  const base: Project = {
+    ...emptyProject('Merge'),
+    sourceUrl: 'blob:main',
+    sourceName: 'main.mp4',
+    sourceDuration: 20,
+    duration: 10,
+    clips: [],
+  };
+
+  // Two contiguous clips from different files → a valid plan, timeline order.
+  const two: Project = {
+    ...base,
+    clips: [mkClip('b', 'blob:second', 4, 3), mkClip('a', 'blob:main', 0, 4)],
+  };
+  const built = buildMergePlan(two, ['b', 'a']);
+  ok('cross-file selection builds a plan', built.plan !== null && built.reason === null);
+  ok('plan segments follow the timeline, not the id order',
+    built.plan!.segments.length === 2 && built.plan!.segments[0].file === 0 && built.plan!.segments[0].duration === 4
+      && built.plan!.segments[1].file === 1 && built.plan!.segments[1].duration === 3);
+  ok('plan carries one source upload per segment',
+    built.plan!.sources.length === 2 && built.plan!.sources[0] === 'blob:main' && built.plan!.sources[1] === 'blob:second');
+  ok('plan total duration is the sum of segments', Math.abs(built.plan!.totalDuration - 7) < 1e-9);
+  ok('plan records which clips it covers', built.plan!.clipIds.join(',') === 'a,b');
+
+  // Same-source contiguous selections also plan fine (the UI just never
+  // asks — the fast path wins there).
+  const same: Project = { ...base, clips: [mkClip('x', 'blob:main', 0, 2), mkClip('y', 'blob:main', 2, 2)] };
+  ok('same-source contiguous also plans', buildMergePlan(same, ['x', 'y']).plan !== null);
+
+  // Gaps refuse.
+  const gapped: Project = { ...base, clips: [mkClip('x', 'blob:main', 0, 2), mkClip('y', 'blob:second', 3, 2)] };
+  const gapRes = buildMergePlan(gapped, ['x', 'y']);
+  ok('a timeline gap refuses to merge', gapRes.plan === null && /back-to-back/.test(gapRes.reason ?? ''));
+
+  // Plain-forward only: speed, reverse, freeze and speed curves refuse.
+  const sped: Project = {
+    ...base,
+    clips: [
+      mkClip('x', 'blob:main', 0, 2),
+      { ...mkClip('y', 'blob:second', 2, 2), speed: 2 },
+    ],
+  };
+  const speedRes = buildMergePlan(sped, ['x', 'y']);
+  ok('a sped clip refuses to merge', speedRes.plan === null && /plain forward/.test(speedRes.reason ?? ''));
+  const frozen: Project = {
+    ...base,
+    clips: [mkClip('x', 'blob:main', 0, 2), { ...mkClip('y', 'blob:second', 2, 2), freezeAt: 1 }],
+  };
+  ok('a freeze clip refuses to merge', buildMergePlan(frozen, ['x', 'y']).plan === null);
+
+  // Fewer than two clips refuses.
+  ok('one clip is not a merge', buildMergePlan(base, ['solo']).plan === null);
+
+  // The fold: selection becomes ONE clip at the first clip's position.
+  const merged = applyMergedClip(two, built.plan!, 'http://media/api/jobs/1/output', 'm1');
+  ok('fold replaces the selection with one clip', merged.clips.length === 1 && merged.clips[0].id === 'm1');
+  ok('fold points the new clip at the rendered file',
+    merged.clips[0].sourceUrl === 'http://media/api/jobs/1/output' && merged.clips[0].sourceStart === 0
+      && merged.clips[0].sourceEnd === 7);
+  ok('fold keeps the first clip timeline position', merged.clips[0].timelineStart === 0);
+  ok('fold recomputes the project duration', Math.abs(merged.duration - 7) < 1e-9);
+
+  // Untouched clips survive the fold.
+  const three: Project = { ...base, clips: [...two.clips, mkClip('later', 'blob:main', 7, 3)] };
+  const folded = applyMergedClip(three, buildMergePlan(three, ['a', 'b']).plan!, 'out.mp4', 'm2');
+  ok('clips outside the selection survive the fold', folded.clips.some((c) => c.id === 'later'));
+  ok('surviving clip keeps its source', folded.clips.find((c) => c.id === 'later')!.sourceUrl === 'blob:main');
 }

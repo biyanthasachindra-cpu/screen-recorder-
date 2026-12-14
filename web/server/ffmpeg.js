@@ -84,6 +84,9 @@ export function run(cmd, args, opts = {}) {
     if (opts.onStderr) {
       child.stderr.on('data', (c) => opts.onStderr(c.toString()));
     }
+    if (opts.onStdout) {
+      child.stdout.on('data', (c) => opts.onStdout(c.toString()));
+    }
     if (opts.onChild) opts.onChild(child);
   });
 }

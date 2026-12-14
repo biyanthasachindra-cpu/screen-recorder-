@@ -326,6 +326,7 @@ async function handle(req, res, url) {
 const JOB_HANDLERS = {
   ...(await import('./jobs/upscale.js')).handlers,
   ...(await import('./jobs/tts.js')).handlers,
+  ...(await import('./jobs/merge.js')).handlers,
 };
 
 // ---------------------------------------------------------------------------

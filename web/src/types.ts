@@ -174,6 +174,8 @@ export interface VideoClip {
    * pass ran and at what rate.
    */
   flow?: ClipFlow | null;
+  /** Smart brush: paint over background in the preview; removed at render. */
+  brush?: BrushMask | null;
 }
 
 export interface ClipFlow {
@@ -193,6 +195,22 @@ export interface LutSetting {
 export type MosaicStyle = 'blur' | 'pixel' | 'hex' | 'triangle';
 
 /** A free-form mosaic / blur patch that tracks a part of the frame. */
+/** One smart-brush stroke: a painted path in normalised source coords. */
+export interface BrushStroke {
+  points: { x: number; y: number }[]; // 0..1 of source frame
+  radius: number;   // brush radius as a fraction of frame height
+  feather: number;  // 0..1 soft edge of the stroke
+}
+
+/** Smart-brush removal: painted strokes + how aggressively to key them out. */
+export interface BrushMask {
+  strokes: BrushStroke[];
+  /** 0..1 — colour distance considered "the background you painted over". */
+  tolerance: number;
+  /** 0..1 — softness of the colour-match edge. */
+  feather: number;
+}
+
 export interface MosaicRegion {
   id: string;
   style: MosaicStyle;
@@ -511,6 +529,36 @@ export interface AdjustmentLayer {
   opacity: number;
 }
 
+/** Timeline-scoped slice of a project — everything a timeline variant owns. */
+export interface TimelineState {
+  clips: VideoClip[];
+  tracks?: TimelineTrack[];
+  zooms: ZoomKeyframe[];
+  transitions: ClipTransition[];
+  sfx: SfxEvent[];
+  captions: CaptionSegment[];
+  overlays: TimedOverlay[];
+  pip: PipClip[];
+  adjustments?: AdjustmentLayer[];
+  markers?: number[];
+  duration: number;
+  fadeToBlack?: number;
+  audioFadeOut?: number;
+  voiceover?: VoiceoverCue | null;
+  audioClip?: ImportedAudioClip | null;
+  textTemplate?: TextTemplate | null;
+  split?: SplitScreen | null;
+  captionSettings?: CaptionSettings;
+  mainTrack?: MainTrackSettings;
+}
+
+/** A parked timeline: id, display name, and its snapshot. */
+export interface TimelineVariant {
+  id: string;
+  name: string;
+  state: TimelineState;
+}
+
 export interface Project {
   name: string;
   sourceUrl: string | null;
@@ -543,6 +591,10 @@ export interface Project {
   /** Snap dragged clips and trim edges to the playhead, markers and other
    *  clips. On by default; the tray toggle writes it. */
   snapEnabled?: boolean;
+  /** Other timelines of this project (the active one lives in the fields above). */
+  timelines?: TimelineVariant[];
+  /** Id of the timeline the top-level fields currently hold. */
+  activeTimelineId?: string;
 }
 
 export type BeatId = 'kick' | 'snare' | 'hat';

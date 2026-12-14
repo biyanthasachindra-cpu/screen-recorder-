@@ -62,6 +62,15 @@ try {
       const isRiff = wav.subarray(0, 4).toString() === 'RIFF';
       const seconds = wav.length > 44 ? (wav.length - 44) / 44100 : 0;
       check('tts output is a real WAV', isRiff && wav.length > 1000, `${wav.length} bytes, ~${seconds.toFixed(2)}s`);
+      // Size alone cannot tell speech from digital silence — check amplitude.
+      const dataAt = wav.indexOf(Buffer.from('data'));
+      const pcm = wav.subarray(dataAt >= 0 ? dataAt + 8 : 44);
+      let peak = 0;
+      for (let i = 0; i + 1 < pcm.length; i += 2) {
+        const v = Math.abs(pcm.readInt16LE(i));
+        if (v > peak) peak = v;
+      }
+      check('tts output is audible', peak > 2000, `peak ${((peak / 32768) * 100).toFixed(1)}% of full scale`);
     }
   }
 
@@ -80,6 +89,36 @@ try {
         const isMp4 = bytes.subarray(4, 8).toString() === 'ftyp';
         check('upscale output is a real MP4', isMp4 && bytes.length > 50_000, `${(bytes.length / 1e6).toFixed(1)} MB`);
         check('upscale genuinely enlarged the picture', /1280x720/.test(done.message ?? ''), done.message ?? '');
+      }
+    }
+  }
+
+  // Cross-file merge: two segments of the sample rendered into one new clip
+  // (trim + concat + re-encode — the path the timeline Join uses when the
+  // picked clips come from different files).
+  if (caps.ffmpeg.available) {
+    const buf = await readFile(SAMPLE_VIDEO);
+    const blob = () => new Blob([buf], { type: 'video/mp4' });
+    const form = new FormData();
+    form.append('kind', 'merge');
+    form.append(
+      'plan',
+      JSON.stringify({ segments: [{ file: 0, start: 0, duration: 1 }, { file: 1, start: 1, duration: 1 }], fps: 30 }),
+    );
+    form.append('f0', blob(), 'a.mp4');
+    form.append('f1', blob(), 'b.mp4');
+    const res = await fetch(`${BASE}/api/jobs`, { method: 'POST', body: form });
+    check('merge job accepted', res.ok, res.ok ? '' : await res.text());
+    if (res.ok) {
+      const { id } = await res.json();
+      const done = await wait(id);
+      check('merge job completes', done.state === 'done', done.message ?? '');
+      if (done.state === 'done') {
+        const out = await fetch(`${BASE}/api/jobs/${id}/output`);
+        const bytes = Buffer.from(await out.arrayBuffer());
+        const isMp4 = bytes.length > 8 && bytes.subarray(4, 8).toString('latin1') === 'ftyp';
+        check('merge output is a real MP4', out.ok && isMp4 && bytes.length > 20_000, `${(bytes.length / 1e6).toFixed(2)} MB`);
+        check('merge message names the segment count', /Merged 2 segments/.test(done.message ?? ''), done.message ?? '');
       }
     }
   }

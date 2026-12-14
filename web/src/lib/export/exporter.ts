@@ -14,6 +14,7 @@ import { frameBitmap, frameIndexAt, getInterpolatedClip, interpolationIsCurrent 
 import { composeClipFilter } from '../fx/color';
 import { applyChromaKey } from '../fx/chromaKey';
 import { applyColorGrade, hasColorGrade } from '../fx/colorGrade';
+import { applyBrushMask, hasBrush } from '../fx/brush';
 import { drawOverlays, drawPipSampled } from '../overlays/render';
 import { drawCursor, hasCursor } from '../fx/cursor';
 import { drawVideoTracks, seek as seekTrackVideo } from './trackRender';
@@ -175,6 +176,15 @@ export async function exportVideo(
   const { onProgress, signal, captionTiming: captionTimingRef = 'word' } = callbacks;
   if (!project.sourceUrl) throw new Error('No media loaded — record or import a video first.');
   if (!project.clips.length) throw new Error('Timeline is empty.');
+  // The prepared (denoise + voice effect) program buffer is rendered from ONE
+  // recording; on a multi-file timeline it cannot represent every clip's
+  // audio. Fail loudly instead of shipping the wrong sound.
+  const sourceCount = new Set(project.clips.map((c) => c.sourceUrl || project.sourceUrl)).size;
+  if (sourceCount > 1 && audioEffectsActive(project.audioEffects)) {
+    throw new Error(
+      'Audio effects (denoise / voice) are prepared from a single recording — clear them under Audio to export a timeline that mixes files.',
+    );
+  }
 
   // ── Source element (hidden, dedicated to export) ─────────────────────────
   const sourceVideo = document.createElement('video');
@@ -186,6 +196,7 @@ export async function exportVideo(
     sourceVideo.addEventListener('loadedmetadata', () => resolve(), { once: true });
     sourceVideo.addEventListener('error', () => reject(new Error('Could not load source media')), { once: true });
   });
+
 
   // ── Target canvas ────────────────────────────────────────────────────────
   let width: number, height: number, bitrate: number;
@@ -490,6 +501,34 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
     programIsProcessed,
   } = args;
 
+  // Clips may come from different source files (imported clips, earlier
+  // merges). Swap the element's source at file boundaries and wait for the
+  // new metadata before any seek lands on it.
+  let currentSource = project.sourceUrl ?? '';
+  const ensureClipSource = async (clip: { sourceUrl?: string }): Promise<void> => {
+    const want = clip.sourceUrl || project.sourceUrl || '';
+    if (want === currentSource) return;
+    sourceVideo.pause();
+    sourceVideo.src = want;
+    await new Promise<void>((resolve, reject) => {
+      const onMeta = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = () => {
+        cleanup();
+        reject(new Error('Could not load a clip source file'));
+      };
+      const cleanup = () => {
+        sourceVideo.removeEventListener('loadedmetadata', onMeta);
+        sourceVideo.removeEventListener('error', onErr);
+      };
+      sourceVideo.addEventListener('loadedmetadata', onMeta);
+      sourceVideo.addEventListener('error', onErr);
+    });
+    currentSource = want;
+  };
+
   /**
    * Render a gap span.
    *
@@ -543,6 +582,7 @@ async function renderTimeline(args: RenderTimelineArgs): Promise<void> {
 
   for (const clip of clips) {
     if (signal?.cancelled) return;
+    await ensureClipSource(clip);
 
     if (clip.timelineStart > renderedThrough + 0.001) {
       await paintGap(clip.timelineStart - renderedThrough);
@@ -816,6 +856,39 @@ function drawBackdrop(
   ctx.fillRect(0, 0, width, height);
 }
 
+// Scratch for compositing the export backdrop under preview pixels (brush holes)
+let backdropScratch: HTMLCanvasElement | null = null;
+/**
+ * Fill the transparent pixels of `ctx` with the export's scene backdrop — the
+ * same drawBackdrop the exporter lays down before the clip. The preview's brush
+ * (and any other hole) therefore shows exactly what the export will show.
+ */
+export function compositeBackdropUnder(
+  ctx: CanvasRenderingContext2D,
+  video: CanvasImageSource | null,
+  vw: number,
+  vh: number,
+  width: number,
+  height: number,
+  kind: ExportSettings['background'],
+  customColor?: string,
+): void {
+  if (width < 1 || height < 1) return;
+  if (!backdropScratch) backdropScratch = document.createElement('canvas');
+  if (backdropScratch.width !== width || backdropScratch.height !== height) {
+    backdropScratch.width = width;
+    backdropScratch.height = height;
+  }
+  const sctx = backdropScratch.getContext('2d');
+  if (!sctx) return;
+  sctx.clearRect(0, 0, width, height);
+  drawBackdrop(sctx, video, vw, vh, width, height, kind, customColor);
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-over';
+  ctx.drawImage(backdropScratch, 0, 0);
+  ctx.restore();
+}
+
 // ── Picture-in-picture (second video source) ────────────────────────────────
 const pipVideoCache = new Map<string, HTMLVideoElement>();
 
@@ -938,11 +1011,13 @@ async function drawFrame(
   const rsw = regionCrop ? Math.max(2, regionCrop.width * vw) : vw;
   const rsh = regionCrop ? Math.max(2, regionCrop.height * vh) : vh;
 
-  // Chroma key + HSL/Curves grade — single scratch pass per draw; backdrop and
-  // person pass reuse it. Pixel passes must happen before the CSS-filter draw.
+  // Chroma key + smart brush + HSL/Curves grade — single scratch pass per draw;
+  // backdrop and person pass reuse it. Pixel passes happen before the CSS-filter
+  // draw. Brush strokes live in source coords, so they key out right here.
   const gradeNeeded = hasColorGrade(regionClip);
+  const brushNeeded = hasBrush(regionClip);
   let frameSource: CanvasImageSource = pictureSource;
-  if (regionClip && (regionClip.chromaKey || gradeNeeded)) {
+  if (regionClip && (regionClip.chromaKey || gradeNeeded || brushNeeded)) {
     const { canvas, ctx: kctx } = getKeyScratch();
     if (canvas.width !== vw || canvas.height !== vh) {
       canvas.width = vw;
@@ -953,6 +1028,7 @@ async function drawFrame(
     try {
       const img = kctx.getImageData(0, 0, vw, vh);
       if (regionClip.chromaKey) applyChromaKey(img, regionClip.chromaKey);
+      if (brushNeeded) applyBrushMask(img, regionClip.brush);
       if (gradeNeeded) applyColorGrade(img, regionClip);
       kctx.putImageData(img, 0, 0);
       frameSource = canvas;

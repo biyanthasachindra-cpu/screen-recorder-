@@ -60,14 +60,22 @@ import {
   ScissorsLineDashed,
   BookOpen,
   Lock,
+  Eraser,
+  FilePlus,
 } from 'lucide-react';
 import { useStudio } from '../state/store';
 import { listLookPresets, saveLookPreset, deleteLookPreset, type LookPreset } from '../lib/timeline/presets';
 import { clipAtTime, clipDuration, repackClips, projectDuration, sourceTimeForClip, moveClip, toggleReverseClip, toggleFlipClip, rotateClip, setClipCrop, insertFreezeFrame, deleteClipBeforePlayhead, deleteClipAfterPlayhead, addMarker, removeMarkerAt, parseTimecode, splitClipAt, setClipSpeed, setClipSpeedCurve, setClipFilter, setClipFilterIntensity, setClipAdjust, resetClipColor, setChromaKey, hasSpeedRamp, setClipHslChannel, clearClipHsl, setClipCurves, clearClipCurves, addOverlay, removeOverlay, updateOverlay, addPipClip, removePipClip, updatePipClip, addOverlayKeyframe, removeOverlayKeyframe, clearOverlayPropertyKeyframes, addPipKeyframe, removePipKeyframe, clearPipPropertyKeyframes, setOverlayGlow, addAdjustment, addMotionFx, updateMotionFx, removeMotionFx, clearMotionFx, addMosaicRegion, updateMosaicRegion, removeMosaicRegion, clearMosaic, setCutout, updateCutout, updateAdjustment, removeAdjustment, setSplitLayout, setSplitSlot, updateSplit, setClipLut, updateClipLut, joinContiguousClips } from '../lib/timeline/project';
+import { addTimeline, switchTimeline, renameTimeline, deleteTimeline, listTimelines, activeTimelineId } from '../lib/timeline/variants';
 import { moveClipByMode, trackGaps, mainTrackOf, editsRipple } from '../lib/timeline/mainTrack';
 import { FILTER_PRESETS, ADJUST_DEFAULTS, composeClipFilter } from '../lib/fx/color';
 import { CHROMA_PRESETS, CHROMA_DEFAULTS } from '../lib/fx/chromaKey';
 import { HSL_CHANNELS, identityCurve, hasColorGrade, applyColorGrade, isHslNeutral } from '../lib/fx/colorGrade';
+import { applyBrushMask, hasBrush, frameToSource, sourceToFrame, appendStrokePoint } from '../lib/fx/brush';
+import type { PaintLayout } from '../lib/fx/brush';
+import { compositeBackdropUnder } from '../lib/export/exporter';
+import { buildMergePlan, applyMergedClip } from '../lib/timeline/merge';
+import { submitJobMulti, waitForJob, jobOutputUrl } from '../lib/media/backend';
 import { parseCubeLut } from '../lib/fx/lut';
 import { registerLut, getLut } from '../lib/fx/lutCache';
 import type { ClipHsl } from '../types';
@@ -94,7 +102,7 @@ import { captionWords, captionModelLabel, speechZoomCount, clickZoomCount, lowCo
 import { GEMINI_VOICES, synthesizeVoiceover, cacheVoiceover, getCachedVoiceover, dropCachedVoiceover } from '../lib/audio/tts';
 import { decodeAudioFile, cacheAudioClip, getCachedAudioClip, dropCachedAudioClip } from '../lib/audio/import';
 import { uid } from '../lib/captions/srt';
-import type { AudioEffects, ClipMask, FrameCapture, MaskShape, TemplateSlot, TransitionKind, VoiceEffectId, BeatPoint } from '../types';
+import type { AudioEffects, BrushStroke, ClipMask, FrameCapture, MaskShape, TemplateSlot, TransitionKind, VoiceEffectId, BeatPoint, VideoClip } from '../types';
 import { ASPECTS, aspectRatio, coverRegion } from '../lib/frame/aspect';
 import { TRANSITION_GROUPS, transitionPreviewCss, transitionOverlay } from '../lib/fx/transitions';
 import { MASK_SHAPES } from '../lib/fx/mask';
@@ -622,22 +630,76 @@ export default function EditorView() {
   };
   // Join the picked clips (Shift-click) into one. Contiguous only, and honest
   // about anything that could not be joined.
-  const handleJoinClips = () => {
+  const [joinBusy, setJoinBusy] = useState(false);
+  const handleJoinClips = async () => {
+    if (joinBusy) return;
     const ids = clipSel.length >= 2 ? clipSel : selectedClipId ? [selectedClipId] : [];
     if (ids.length < 2) {
       toast('warn', 'Shift-click two or more clips that sit back-to-back, then Join');
       return;
     }
-    mutateProject((p) => {
-      const res = joinContiguousClips(p, ids);
-      if (res.joined === 0) {
-        toast('warn', 'Nothing joined — clips must touch, share one file and one speed, and play forward');
-        return p;
-      }
+    // Fast path: pieces of ONE file collapse in place — no render needed.
+    const res = joinContiguousClips(project, ids);
+    if (res.joined > 0) {
+      mutateProject(() => res.project);
       toast('success', `Joined ${res.joined + 1} clips into one${res.skipped.length ? ` · ${res.skipped.length} left separate` : ''}`);
-      return res.project;
-    });
+      setClipSel([]);
+      return;
+    }
+    // Cross-file: the pieces come from different source files (or plain
+    // contiguous clips the client refused), so render them to one new clip
+    // on the server with ffmpeg, then swap the selection for the result.
+    const { plan, reason } = buildMergePlan(project, ids);
+    if (!plan) {
+      toast('warn', reason ?? 'Nothing joined — clips must touch and play forward');
+      return;
+    }
+    setJoinBusy(true);
+    toast('info', `Rendering ${plan.segments.length} clips into one…`);
+    try {
+      const files = await Promise.all(
+        plan.sources.map(async (url, i) => {
+          const fetched = await fetch(url);
+          if (!fetched.ok) throw new Error(`Could not read a clip's source file (${fetched.status})`);
+          const blob = await fetched.blob();
+          const ext = /\.(webm|mov|m4v)(\?|$)/i.exec(url)?.[1] ?? 'mp4';
+          return new File([blob], `seg${i}.${ext}`, { type: blob.type || 'video/mp4' });
+        }),
+      );
+      const job = await submitJobMulti('merge', { plan: JSON.stringify({ segments: plan.segments, fps: 30 }) }, files);
+      const done = await waitForJob(job.id);
+      if (done.state !== 'done') throw new Error(done.message || 'The merge job failed');
+      const outUrl = jobOutputUrl(done.id);
+      mutateProject((p) => applyMergedClip(p, plan, outUrl, uid('clip')));
+      toast('success', `Merged ${plan.segments.length} clips into one new clip`);
+      setClipSel([]);
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : 'Merge failed');
+    } finally {
+      setJoinBusy(false);
+    }
+  };
+
+  // ── Several timelines per project ──────────────────────────────────────
+  const timelines = listTimelines(project);
+  const [renamingTl, setRenamingTl] = useState<string | null>(null);
+  const [tlNameDraft, setTlNameDraft] = useState('');
+  const handleAddTimeline = () => {
+    mutateProject((p) => addTimeline(p));
     setClipSel([]);
+    toast('success', 'New timeline added — the previous one is kept');
+  };
+  const handleSwitchTimeline = (id: string) => {
+    if (id === activeTimelineId(project)) return;
+    mutateProject((p) => switchTimeline(p, id));
+    setClipSel([]);
+    setT(0);
+    tRef.current = 0;
+    toast('info', `Switched to ${listTimelines(project).find((t) => t.id === id)?.name ?? 'timeline'}`);
+  };
+  const commitRenameTimeline = () => {
+    if (renamingTl) mutateProject((p) => renameTimeline(p, renamingTl, tlNameDraft));
+    setRenamingTl(null);
   };
 
   const toggleRazor = () => {
@@ -662,9 +724,12 @@ export default function EditorView() {
   // so it is live without depending on the video element routing its sound
   // through Web Audio (which would break the element's own output).
   const meterSourceRef = useRef<{ url: string; env: ReturnType<typeof levelEnvelope>; channels: 1 | 2 } | null>(null);
+  // Levels follow whatever the playhead is over — the main recording or an
+  // imported clip's own audio.
+  const meterUrl = clipAtTime(project.clips, t).clip?.sourceUrl || project.sourceUrl;
   useEffect(() => {
     let cancelled = false;
-    const url = project.sourceUrl;
+    const url = meterUrl;
     if (!url || meterSourceRef.current?.url === url) return;
     setMeterEnv([]);
     setMeterLevels({ left: 0, right: 0 });
@@ -685,7 +750,7 @@ export default function EditorView() {
       }
     })();
     return () => { cancelled = true; };
-  }, [project.sourceUrl]);
+  }, [meterUrl]);
   // The meter reads the envelope at the playhead. During playback the bars
   // fall back smoothly (decayMeter) so a loud phrase leaves a trail instead
   // of flickering between frames.
@@ -1088,10 +1153,12 @@ export default function EditorView() {
         } catch {
           /* preservesPitch unsupported — browser default applies */
         }
-        v.play();
+        // A source swap (cross-file clip boundary) can interrupt this — the
+        // restore effect re-plays once the new media has metadata.
+        v.play().catch(() => {});
       }
     } else {
-      v.play();
+      v.play().catch(() => {});
     }
     scheduleVoiceover();
     scheduleImportedAudio();
@@ -1230,6 +1297,33 @@ export default function EditorView() {
   // ── Zoom sample for preview transform ─────────────────────────────────────
   const zoom = sampleZooms(project.zooms, t);
   const activeClip = clipAtTime(project.clips, t).clip;
+  // The preview element follows the clip under the playhead — imported clips
+  // bring their own source file, so the element swaps sources at boundaries.
+  const previewSrc = activeClip?.sourceUrl || project.sourceUrl || undefined;
+  const playingRef = useRef(playing);
+  useEffect(() => { playingRef.current = playing; }, [playing]);
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    // A src swap restarts the media element; put the timeline back where it
+    // was (and resume playback) once the new source has metadata.
+    const restore = () => {
+      const { clip } = clipAtTime(project.clips, tRef.current);
+      if (!clip) return;
+      try {
+        v.currentTime = sourceTimeForClip(clip, tRef.current);
+      } catch {
+        /* metadata not seekable yet — the next seek wins */
+      }
+      v.playbackRate = clip.speed ?? 1;
+      if (playingRef.current && clip.freezeAt == null && !clip.reverse && !hasSpeedRamp(clip)) {
+        v.play().catch(() => {});
+      }
+    };
+    v.addEventListener('loadedmetadata', restore, { once: true });
+    return () => v.removeEventListener('loadedmetadata', restore);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewSrc]);
   const activeTransition = activeClip ? project.transitions.find((tr) => tr.atBoundary === activeClip.id) : undefined;
   let transitionProgress = 1;
   if (activeTransition && activeClip) {
@@ -1353,6 +1447,86 @@ export default function EditorView() {
   );
   const gradeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const interpCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // ── Smart brush: paint over background, removed in preview AND export ────
+  const brushNeeded = useMemo(() => hasBrush(activeClip), [activeClip]);
+  const [paintOn, setPaintOn] = useState(false);
+  // Brush diameter in frame px at paint time (stored per stroke as a fraction
+  // of source height, so it sticks to the picture through crop/aspect changes).
+  const [brushSize, setBrushSize] = useState(48);
+  const [brushDraft, setBrushDraft] = useState<BrushStroke | null>(null);
+  const brushLayout = useMemo<PaintLayout | null>(
+    () =>
+      region && frameBox.w > 0
+        ? {
+            frameW: frameBox.w,
+            frameH: frameBox.h,
+            videoLeft: region.videoLeft,
+            videoTop: region.videoTop,
+            videoW: region.videoW,
+            videoH: region.videoH,
+            rot: region.rot,
+            flipH: region.flipH,
+            flipV: region.flipV,
+            stabZoom: region.stabZoom,
+            stabShiftX: region.stabShift.x,
+            stabShiftY: region.stabShift.y,
+          }
+        : null,
+    [region, frameBox.w, frameBox.h],
+  );
+  // Everything that changes the brushed pixels — the paused-frame draw loop
+  // skips frames when time has not moved, so a stroke commit must re-arm it.
+  const brushSig = useMemo(() => JSON.stringify(activeClip?.brush ?? null), [activeClip?.brush]);
+  const brushTolerance = activeClip?.brush?.tolerance ?? 0.35;
+
+  // Map a pointer on the paint overlay to normalised source coords. The overlay
+  // lives inside the aspect box, so its rect already carries the preview
+  // zoom/transition transform — ratio-map back to frame coords, then walk the
+  // video layout's stabil/rotate/flip chain back to the source.
+  const paintPoint = (e: React.PointerEvent<HTMLDivElement>): { x: number; y: number } | null => {
+    if (!brushLayout) return null;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const fx = ((e.clientX - rect.left) / rect.width) * brushLayout.frameW;
+    const fy = ((e.clientY - rect.top) / rect.height) * brushLayout.frameH;
+    return frameToSource(brushLayout, fx, fy);
+  };
+
+  const onPaintDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!paintOn || !activeClip || !brushLayout) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const p = paintPoint(e);
+    if (!p) return;
+    // Radius as a fraction of source height so the stroke sticks to the picture
+    // (rasterise runs at source resolution in preview and export alike).
+    setBrushDraft({ points: [p], radius: (brushSize / 2) / Math.max(1, brushLayout.videoH), feather: 0.35 });
+  };
+
+  const onPaintMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const draft = brushDraft;
+    if (!draft) return;
+    const p = paintPoint(e);
+    if (!p) return;
+    const points = [...draft.points];
+    if (appendStrokePoint(points, p)) setBrushDraft({ ...draft, points });
+  };
+
+  const commitBrushStroke = () => {
+    const draft = brushDraft;
+    setBrushDraft(null);
+    if (!draft || !draft.points.length || !activeClip) return;
+    const clipId = activeClip.id;
+    const tolerance = activeClip.brush?.tolerance ?? 0.35;
+    const feather = activeClip.brush?.feather ?? 0.4;
+    // One history entry per stroke: undo removes the whole stroke.
+    mutateProject((p) => ({
+      ...p,
+      clips: p.clips.map((c) =>
+        c.id === clipId ? { ...c, brush: { strokes: [...(c.brush?.strokes ?? []), draft], tolerance, feather } } : c,
+      ),
+    }));
+  };
   const [hslChannel, setHslChannel] = useState<keyof ClipHsl>('master');
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
@@ -1562,9 +1736,9 @@ export default function EditorView() {
     [region?.videoLeft, region?.videoTop, region?.videoW, region?.videoH, region?.rot, region?.flipH, region?.flipV],
   );
 
-  // ── HSL/Curves preview: redraw the graded frame each rAF while active ──
+  // ── HSL/Curves + smart-brush preview: redraw the frame each rAF while active ──
   useEffect(() => {
-    if (!gradeNeeded) return;
+    if (!gradeNeeded && !brushNeeded && !paintOn) return;
     let raf = 0;
     let lastDrawn = -1;
     const draw = () => {
@@ -1589,8 +1763,32 @@ export default function EditorView() {
       ctx.restore();
       try {
         const img = ctx.getImageData(0, 0, vw, vh);
-        applyColorGrade(img, activeClip);
+        // Same order as the export pixel pass: brush first, then grade.
+        const strokes = [
+          ...(activeClip?.brush?.strokes ?? []),
+          ...((paintOn && brushDraft ? [brushDraft] : []) as BrushStroke[]),
+        ];
+        if (strokes.length) {
+          applyBrushMask(img, {
+            strokes,
+            tolerance: activeClip?.brush?.tolerance ?? 0.35,
+            feather: activeClip?.brush?.feather ?? 0.4,
+          });
+        }
+        if (gradeNeeded) applyColorGrade(img, activeClip);
         ctx.putImageData(img, 0, 0);
+        if (strokes.length) {
+          // Removed pixels reveal the scene backdrop — the export lays the same
+          // backdrop down before the clip, so holes render identically.
+          if (exportSettings.greenScreen) {
+            ctx.globalCompositeOperation = 'destination-over';
+            ctx.fillStyle = '#00ff00';
+            ctx.fillRect(0, 0, vw, vh);
+            ctx.globalCompositeOperation = 'source-over';
+          } else {
+            compositeBackdropUnder(ctx, video, vw, vh, vw, vh, exportSettings.background ?? 'blur', exportSettings.backgroundColor);
+          }
+        }
         lastDrawn = video.currentTime;
       } catch {
         /* cross-origin taint — leave the raw frame (matches export fallback) */
@@ -1599,7 +1797,7 @@ export default function EditorView() {
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gradeNeeded, playing, activeClip?.id, clipFilterStr, previewLookStr, gradeSignature]);
+  }, [gradeNeeded, brushNeeded, paintOn, brushDraft, playing, activeClip?.id, brushSig, clipFilterStr, previewLookStr, gradeSignature, exportSettings.background, exportSettings.backgroundColor, exportSettings.greenScreen]);
 
   // ── Interpolated clip preview (VN Optical Flow) ───────────────────────────
   // The <video> keeps playing underneath (it drives the clock and the audio),
@@ -2157,6 +2355,38 @@ export default function EditorView() {
   };
 
   // ── Multi-track lanes: import a clip straight onto a chosen lane ──────────
+  // ── Import a clip (main track): a second file becomes a real timeline clip
+  const clipInputRef = useRef<HTMLInputElement | null>(null);
+  const importClipFile = (file: File) => {
+    const url = URL.createObjectURL(file);
+    const probeVid = document.createElement('video');
+    probeVid.preload = 'metadata';
+    probeVid.src = url;
+    probeVid.onloadedmetadata = () => {
+      const dur = Math.max(0.5, probeVid.duration || 5);
+      const id = uid('clip');
+      const start = projectDuration(project.clips);
+      mutateProject((p) => {
+        const clip: VideoClip = {
+          id,
+          name: file.name.replace(/\.[^.]+$/, '') || 'Clip',
+          sourceUrl: url,
+          sourceStart: 0,
+          sourceEnd: dur,
+          timelineStart: start,
+        };
+        const clips = [...p.clips, clip];
+        return { ...p, clips, duration: projectDuration(clips) };
+      });
+      selectClip(id);
+      toast('success', `Added ${file.name} as a clip at the end of the timeline`);
+    };
+    probeVid.onerror = () => {
+      URL.revokeObjectURL(url);
+      toast('error', 'Could not read that file');
+    };
+  };
+
   const importTrackFile = (file: File, trackId: string) => {
     const url = URL.createObjectURL(file);
     const image = file.type.startsWith('image/');
@@ -2480,20 +2710,20 @@ export default function EditorView() {
                 <div style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', transform: region.rot ? `rotate(${region.rot}deg)` : undefined, transformOrigin: 'center' }}>
                   <video
                     ref={videoRef}
-                    src={project.sourceUrl}
+                    src={previewSrc}
                     playsInline
                     onEnded={() => setPlaying(false)}
                     onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
                     data-testid="base-video"
                     style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', filter: previewLookStr ?? clipFilterStr }}
                   />
-                  {gradeNeeded && <canvas ref={gradeCanvasRef} data-testid="grade-canvas" style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
+                  {(gradeNeeded || brushNeeded || paintOn) && <canvas ref={gradeCanvasRef} data-testid="grade-canvas" style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', background: '#000', zIndex: 2, pointerEvents: 'none' }} aria-hidden />}
                   {interpReady && <canvas ref={interpCanvasRef} data-testid="interp-canvas" style={{ position: 'absolute', left: region.videoLeft, top: region.videoTop, width: region.videoW, height: region.videoH, transform: `scale(${region.flipH ? -1 : 1}, ${region.flipV ? -1 : 1})`, transformOrigin: 'center', zIndex: 3, pointerEvents: 'none' }} aria-hidden />}
                 </div>
               ) : (
                 <video
                   ref={videoRef}
-                  src={project.sourceUrl}
+                  src={previewSrc}
                   playsInline
                   onEnded={() => setPlaying(false)}
                   onLoadedMetadata={() => setSrcSize({ w: videoRef.current?.videoWidth ?? 1280, h: videoRef.current?.videoHeight ?? 720 })}
@@ -2511,6 +2741,56 @@ export default function EditorView() {
               )}
             </div>
           </div>
+        {/* Smart brush paint surface — only while painting; strokes render as a
+            gold band mapped back through the video layout (crop/rot/flip/stab). */}
+        {paintOn && activeClip && brushLayout && (
+          <div
+            data-testid="brush-paint"
+            style={{ position: 'absolute', inset: 0, zIndex: 8, cursor: 'crosshair', touchAction: 'none' }}
+            onPointerDown={onPaintDown}
+            onPointerMove={onPaintMove}
+            onPointerUp={commitBrushStroke}
+            onPointerCancel={() => setBrushDraft(null)}
+          >
+            <svg
+              data-testid="brush-strokes"
+              width="100%"
+              height="100%"
+              viewBox={`0 0 ${frameBox.w} ${frameBox.h}`}
+              style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
+              aria-hidden
+            >
+              {([...(activeClip.brush?.strokes ?? []), ...(brushDraft ? [brushDraft] : [])]).map((s, i) => {
+                const pts = s.points.map((pt) => sourceToFrame(brushLayout, pt.x, pt.y));
+                const w = Math.max(3, s.radius * brushLayout.videoH * 2 * brushLayout.stabZoom);
+                if (pts.length === 1) {
+                  return (
+                    <circle
+                      key={i}
+                      cx={pts[0].x}
+                      cy={pts[0].y}
+                      r={w / 2}
+                      fill="rgba(245,197,24,0.22)"
+                      stroke="rgba(245,197,24,0.9)"
+                      strokeWidth={1.5}
+                    />
+                  );
+                }
+                return (
+                  <polyline
+                    key={i}
+                    points={pts.map((p) => `${p.x},${p.y}`).join(' ')}
+                    fill="none"
+                    stroke="rgba(245,197,24,0.42)"
+                    strokeWidth={w}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                );
+              })}
+            </svg>
+          </div>
+        )}
         </div>
         {/* Extra video lanes V2..V5 — composited above V1, below overlays */}
         {!splitActive && ensureTracksForPreview(project)
@@ -2609,7 +2889,7 @@ export default function EditorView() {
             onPointerMove={onOverlayPointerMove}
             onPointerUp={onOverlayPointerUp}
             onPointerCancel={onOverlayPointerUp}
-            style={{ position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h, zIndex: captionsOverLayers ? 3 : 5, touchAction: 'none', cursor: selectedOverlayId ? 'move' : 'default' }}
+            style={{ position: 'absolute', left: frameBox.left, top: frameBox.top, width: frameBox.w, height: frameBox.h, zIndex: captionsOverLayers ? 3 : 5, touchAction: 'none', cursor: selectedOverlayId ? 'move' : 'default', pointerEvents: paintOn ? 'none' : undefined }}
             aria-label="Timed overlays — drag to reposition"
           />
         )}
@@ -2639,7 +2919,7 @@ export default function EditorView() {
         {primaryCaptionCount === 0 && (
           <button
             className="lane-empty"
-            style={{ position: 'absolute', left: '50%', bottom: 14, transform: 'translateX(-50%)', zIndex: 5, pointerEvents: 'auto' }}
+            style={{ position: 'absolute', left: '50%', bottom: 76, transform: 'translateX(-50%)', zIndex: 5, pointerEvents: paintOn ? 'none' : 'auto' }}
             onClick={() => setStep('captions')}
           >
             No captions yet — generate them to see them here
@@ -3850,6 +4130,96 @@ export default function EditorView() {
           )}
         </div>
 
+        {/* Smart brush — paint over background; removed in preview and export */}
+        <div>
+          <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Eraser size={12} /> Smart brush <span style={{ color: 'var(--text-faint)' }}>· remove background</span>
+          </div>
+          {activeClip ? (
+            <>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  className={`btn btn-sm ${paintOn ? 'btn-gold' : 'btn-ghost'}`}
+                  data-testid="brush-toggle"
+                  onClick={() => {
+                    setPaintOn((v) => !v);
+                    setBrushDraft(null);
+                  }}
+                >
+                  {paintOn ? 'Done painting' : 'Paint background'}
+                </button>
+                {(activeClip.brush?.strokes.length ?? 0) > 0 && (
+                  <button
+                    className="btn btn-sm btn-ghost"
+                    data-testid="brush-clear"
+                    onClick={() => {
+                      const clipId = activeClip.id;
+                      mutateProject((p) => ({
+                        ...p,
+                        clips: p.clips.map((c) => (c.id === clipId && c.brush ? { ...c, brush: { ...c.brush, strokes: [] } } : c)),
+                      }));
+                    }}
+                  >
+                    Clear {activeClip.brush!.strokes.length}
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
+                <span className="dim" style={{ fontSize: 9, width: 42 }}>Size</span>
+                <input
+                  type="range"
+                  min={8}
+                  max={160}
+                  step={2}
+                  value={brushSize}
+                  data-testid="brush-size"
+                  aria-label="Brush size"
+                  onChange={(e) => setBrushSize(Number(e.target.value))}
+                  style={{ flex: 1 }}
+                />
+                <span className="dim" style={{ fontSize: 9, width: 30, textAlign: 'right' }}>{brushSize}</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                <span className="dim" style={{ fontSize: 9, width: 42 }}>Match</span>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={0.9}
+                  step={0.01}
+                  value={brushTolerance}
+                  data-testid="brush-tolerance"
+                  aria-label="Brush colour match tolerance"
+                  onChange={(e) => {
+                    if (!activeClip) return;
+                    const v = Number(e.target.value);
+                    const clipId = activeClip.id;
+                    mutateProject(
+                      (p) => ({
+                        ...p,
+                        clips: p.clips.map((c) =>
+                          c.id === clipId
+                            ? { ...c, brush: { strokes: c.brush?.strokes ?? [], tolerance: v, feather: c.brush?.feather ?? 0.4 } }
+                            : c,
+                        ),
+                      }),
+                      false,
+                    );
+                  }}
+                  style={{ flex: 1 }}
+                />
+                <span className="dim" style={{ fontSize: 9, width: 30, textAlign: 'right' }}>{brushTolerance.toFixed(2)}</span>
+              </div>
+              <p className="faint" style={{ fontSize: 9, marginTop: 6, lineHeight: 1.45 }}>
+                Paint over what you want gone: each stroke samples the colours under it in the current frame and removes only the
+                matching pixels inside the stroke — a subject that crosses the stroke survives when its colour differs. Preview and
+                export run the same pass; removed areas reveal the scene background (Export → Background).
+              </p>
+            </>
+          ) : (
+            <p className="faint" style={{ fontSize: 10 }}>Put the playhead over a clip to paint its background away.</p>
+          )}
+        </div>
+
         {/* End fades — Capify: fade picture to black + sound out */}
         <div>
           <div className="h2" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Sunset size={12} /> End fades <span style={{ color: 'var(--text-faint)' }}>· finish</span></div>
@@ -4559,6 +4929,55 @@ export default function EditorView() {
       <div className="panel timeline-pane">
         <div className="timeline-toolbar">
           <span className="h2" style={{ fontSize: 10 }}>Timeline</span>
+          {/* Several timelines per project — click a chip to switch (one undo step). */}
+          <span data-testid="timeline-switcher" style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+            {timelines.map((tl) =>
+              renamingTl === tl.id ? (
+                <input
+                  key={tl.id}
+                  autoFocus
+                  value={tlNameDraft}
+                  onChange={(e) => setTlNameDraft(e.target.value)}
+                  onBlur={commitRenameTimeline}
+                  onKeyDown={(e) => { if (e.key === 'Enter') commitRenameTimeline(); if (e.key === 'Escape') setRenamingTl(null); }}
+                  aria-label="Timeline name"
+                  style={{ width: 90, fontSize: 10, padding: '1px 4px' }}
+                />
+              ) : (
+                <button
+                  key={tl.id}
+                  className={`btn btn-sm ${tl.active ? 'btn-gold' : 'btn-ghost'}`}
+                  data-testid={tl.active ? 'timeline-active' : 'timeline-chip'}
+                  data-timeline-id={tl.id}
+                  onClick={() => { if (!tl.active) handleSwitchTimeline(tl.id); }}
+                  onDoubleClick={() => { setRenamingTl(tl.id); setTlNameDraft(tl.name); }}
+                  title={tl.active ? 'Current timeline — double-click to rename' : `Switch to ${tl.name} (double-click the active one to rename)`}
+                  style={{ fontSize: 9.5, padding: '2px 7px' }}
+                >
+                  {tl.name}
+                </button>
+              ),
+            )}
+            <button
+              className="btn btn-sm btn-ghost"
+              data-testid="timeline-add"
+              onClick={handleAddTimeline}
+              title="Add another timeline to this project — the current one is kept"
+              style={{ fontSize: 9.5, padding: '2px 7px' }}
+            >+ Timeline</button>
+            {timelines.length > 1 && timelines.filter((tl) => !tl.active).map((tl) => (
+              <button
+                key={`del-${tl.id}`}
+                className="icon-toggle"
+                data-testid="timeline-delete"
+                data-timeline-id={tl.id}
+                onClick={() => mutateProject((p) => deleteTimeline(p, tl.id))}
+                title={`Delete ${tl.name}`}
+                aria-label={`Delete ${tl.name}`}
+                style={{ width: 18, height: 18 }}
+              >×</button>
+            ))}
+          </span>
           <span className="faint" style={{ fontSize: 10 }}>· drag clips to move · drag edges to trim · double-click zoom dots to delete</span>
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
             <button className="btn btn-sm btn-ghost" onClick={undo}>Undo</button>
@@ -4570,7 +4989,35 @@ export default function EditorView() {
               onClick={toggleRazor}
               title="Razor — click a clip to cut it on that frame (B)"
             ><Scissors size={13} /> Razor</button>
-            <button className="btn btn-sm btn-ghost" data-testid="join-clips" onClick={handleJoinClips} title="Join the picked clips (Shift-click) into one — exact, contiguous clips only">Join</button>
+            <button
+              className="btn btn-sm btn-ghost"
+              data-testid="join-clips"
+              onClick={handleJoinClips}
+              disabled={joinBusy}
+              title="Join the picked clips (Shift-click) into one — same-file pieces join in place; different files render to a new clip on the backend"
+            >
+              {joinBusy ? 'Merging…' : 'Join'}
+            </button>
+            <button
+              className="btn btn-sm btn-ghost"
+              data-testid="import-clip"
+              onClick={() => clipInputRef.current?.click()}
+              title="Import another video file as a new clip at the end of the timeline"
+            >
+              <FilePlus size={13} /> Clip
+            </button>
+            <input
+              ref={clipInputRef}
+              type="file"
+              accept="video/*"
+              data-testid="import-clip-input"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) importClipFile(f);
+                e.target.value = '';
+              }}
+            />
             <button className="btn btn-sm btn-ghost" data-testid="cut-left" onClick={() => handleCutSide('left')} title="Delete left — cut the clip from its start to the playhead (Q)">⇤ Left</button>
             <button className="btn btn-sm btn-ghost" data-testid="cut-right" onClick={() => handleCutSide('right')} title="Delete right — cut the clip from the playhead to its end (W)">Right ⇥</button>
             <button

@@ -107,6 +107,33 @@ export async function submitJob(kind: string, fields: Record<string, string | nu
   return (await res.json()) as JobSummary;
 }
 
+/**
+ * Submit a job with several file parts (field names f0..fN). Used by the
+ * cross-file merge, which uploads one source per timeline segment.
+ */
+export async function submitJobMulti(
+  kind: string,
+  fields: Record<string, string | number>,
+  files: File[],
+): Promise<JobSummary> {
+  const form = new FormData();
+  form.append('kind', kind);
+  for (const [k, v] of Object.entries(fields)) form.append(k, String(v));
+  files.forEach((f, i) => form.append(`f${i}`, f, f.name));
+
+  const res = await fetch(`${BASE}/api/jobs`, { method: 'POST', body: form });
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    throw new Error(detail.error ?? `Upload failed (${res.status})`);
+  }
+  return (await res.json()) as JobSummary;
+}
+
+/** Public URL for a finished job's output (same-origin through /media). */
+export function jobOutputUrl(id: string): string {
+  return `${BASE}/api/jobs/${id}/output`;
+}
+
 export async function getJob(id: string): Promise<JobSummary> {
   const res = await fetch(`${BASE}/api/jobs/${id}`);
   if (!res.ok) throw new Error(`Job lookup failed (${res.status})`);

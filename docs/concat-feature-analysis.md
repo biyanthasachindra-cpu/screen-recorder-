@@ -162,15 +162,15 @@ are in our architecture:
 | 8 | **Auto bitrate from resolution/fps** | **Built.** `autoBitrate` follows 5/8/16/40 Mbps at 720/1080/1440/4K, ×1.5 above 30 fps, ×0.7 HEVC, ×0.55 AV1, ×1.25 at 10-bit; a typed bitrate wins; the sheet shows and lets you move it. |
 | 9 | **Track lock** | **Built.** Lock icon on V1 and every extra lane; a locked V1 refuses drags and cuts with a notice. |
 | 10 | **Save video frame as PNG/JPG** | **Already existed.** Frame lane → click to download (`captureFrameNow`, `captureFrameAt`). |
-| 11 | **Merge selected clips** | **Built as Join (the exact half).** Shift-click clips, then **Join**: contiguous pieces that share one file, one speed and run forward in that source collapse into one clip — no re-encode, undo restores the pieces. Cross-file merging would need per-clip sources in the exporter (not in this model), so a mixed selection is refused with a notice instead of faked. |
+| 11 | **Merge selected clips** | **Built (both halves).** Shift-click clips, then **Join**: contiguous pieces that share one file collapse client-side with no re-encode; pieces from **different source files** are uploaded with a trim plan and rendered by the backend's ffmpeg job into ONE new clip — the selection is swapped for the result and the button shows “Merging…”. **Import Clip** (timeline tray) adds a second file as a real timeline clip; the preview swaps sources at the boundary. Plain forward segments only (speed/freeze/reverse refuse with a notice until baked). Browser-verified: pattern clip + red clip → Join → one 5.00 s clip whose export shows pattern at 1 s and red at 4 s. |
 | 12 | **Mask shapes** | **Built.** Added **Linear** and **Mirror** (a band with Thickness), **Invert**, and **Rotation** to the existing Circle/Ellipse/Rectangle/Triangle/Hexagon/Star/Heart; the shared path model is used by preview and export. |
 | 13 | **Autosave** | **Built.** The project autosaves 1.2 s after each edit (localStorage) and the source media is stored in IndexedDB when it is ≤ 180 MB; the header shows “saved 12s ago”, a manual **Save** button, and on a fresh tab a **Restore last project** button that reopens the project with its media. Browser-verified: split → autosave → reload → Restore → 2 clips back and editable. |
 | 14 | **Keyboard shortcuts** | **Built.** `B` razor, `Q`/`W` cut left/right, `N` snap, `M` clip mute, `Space` play/pause, `←/→` one frame, `Home/End`. |
 | 15 | **Export summary** | **Built.** `exportSummary` renders `1920 × 1080 · 30 fps · H.264` (with `10-bit` when asked); codec cards read "Not on this device" when the browser cannot encode them. |
 | 16 | **Codec choice: H.264 / HEVC / AV1, 10-bit** | **Built as far as the browser allows.** Real `MediaRecorder` mime candidates per codec (`codecCandidates`); an unavailable encoder is shown disabled and the export **throws** rather than substituting another codec. 10-bit is a request, not guaranteed — the 10-bit checkbox says so. |
-| 17 | **Voice cloning** / larger TTS | **Not built.** |
-| 18 | **Several timelines per project** | **Not built.** |
-| 19 | **Smart brush** background removal | **Not built.** |
+| 17 | **Voice cloning** / larger TTS | **Built, honestly scoped.** The Voice tab takes a spoken sample, estimates its pitch (autocorrelation F0 over voiced frames) and speaking rate (envelope syllable nuclei), calibrates espeak-ng per voice onto that Hz, and speaks the script at the sample's pitch & pace — the result line reports both measurements. Timbre is **not** cloned: the engine's formant voice is used, and the message says so (“formant voice — pitch & pace transferred, timbre is the engine's own”). Silent or too-short samples are refused with an explanation. |
+| 18 | **Several timelines per project** | **Built.** Timeline chips (add / switch / rename / delete) park the whole project state per timeline — clips, captions, edits — and restore it on switch; the active timeline is labelled and cannot be deleted; autosave persists every parked state. Browser-verified: add a timeline, edit it, switch back — the first timeline comes back verbatim. |
+| 19 | **Smart brush** background removal | **Built.** Paint mode on the preview: strokes map through the crop / rotate / flip / stabilise layout into source space; each stroke samples *this frame's* colours under it (the mean plus any colour cluster covering ≥ 35% of the stroke) and the export's pixel pass removes only matching pixels inside the stroke — a minority subject colour survives, a two-colour background goes completely. Removed pixels reveal the export's scene backdrop in preview and output alike. Browser-verified: a stroke across two colour bars turns the painted pixels into the black backdrop on the preview *and* in the exported file, while the corners keep the picture. |
 | 20 | **Chroma key Spill** (Concat's four knobs) | **Built.** Added the missing **Spill** slider (0..1) to the existing keyer; strength/feather/shadow already existed. Spill scales the despill on kept edge pixels (0 leaves a light despill, 1 clamps almost completely). |
 
 ## 5. Honest limits of this pass
@@ -179,10 +179,15 @@ are in our architecture:
   device" unless the browser exposes those encoders (Chromium in this sandbox
   does not encode HEVC). The export raises a clear error instead of silently
   writing H.264. 10-bit is a request; MediaRecorder may still write 8-bit.
-- **Cross-file merge, voice cloning, multiple timelines and smart brush** are
-  recorded above as *not built*, not claimed. Media above the 180 MB autosave
-  cap saves the project JSON but not the file (the button hides when there is
-  no stored media, so it never promises a restore it cannot do).
+- **The four late additions ship with stated limits.** Voice cloning
+  transfers pitch & pace, not timbre (formant engine — the result says so).
+  Cross-file merge renders plain forward segments only (bake speed/freeze/
+  reverse first) and its output lives in the backend's job store (6 h TTL —
+  re-merge or re-export after that). Smart brush removal is colour-constrained:
+  a subject colour that fills ≥ 35% of a stroke is treated as background too.
+  Media above the 180 MB autosave cap saves the project JSON but not the file
+  (the button hides when there is no stored media, so it never promises a
+  restore it cannot do).
 - **Panel-layout / tab-level UI was not rebuilt**; this pass adds the timeline
   vocabulary, the keyframe curve editor, mask shapes, the meter, codec and
   bitrate handling, and audio detach — inside the existing panel layout.
@@ -193,11 +198,22 @@ are in our architecture:
   envelope), §21 (mask path: linear, mirror band width, rotation) and §22
   (join: contiguous, gapped, mixed source, speed, reverse, three-in-a-row) and
   §23 (autosave guards + the saved-ago label) and §24 (chroma spill scales
-  despill, far pixels untouched).
-- **493 smoke asserts pass.**
+  despill, far pixels untouched), §25 (several timelines: add / switch / edit /
+  rename / delete round-trips), §26 (smart brush: rasterisation, colour-
+  constrained removal including a two-bar background, paint-mapping
+  round-trips through flip / rotation / stabilisation) and §27 (cross-file
+  merge: plan building, gap / speed / freeze refusals, the fold to one new
+  clip).
+- **546 smoke asserts pass.**
 - Browser proofs (headless Chromium): razor click splits a clip; `Q` cuts;
   lock refuses drags; snap toggle; detach makes an A-lane item and Reattach
   removes it; meter fill 14.9 % on a 440 Hz tone; keyframe curve editor renders
   a dopesheet + SVG and both a curve handle and a diamond retime by drag;
   export sheet shows summary + codec availability and follows bitrate guidance
-  to 4K (40 Mbps); an export with detached audio completes "Export ready".
+  to 4K (40 Mbps); an export with detached audio completes "Export ready";
+  several timelines (add → edit → switch-back round-trip); smart brush (paint
+  → preview pixels become the backdrop → the exported file matches);
+  cross-file merge (import a second file, playback swaps sources at the
+  boundary, Join renders one 5.00 s clip whose export contains both segments);
+  voice cloning (sample upload → “Matched sample: … Hz pitch … wpm pace” with
+  a rendered preview).

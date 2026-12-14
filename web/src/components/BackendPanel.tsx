@@ -6,7 +6,7 @@
 // hides the real blocker.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Cpu, Loader2, Volume2, Video, Download, AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
+import { Cpu, Loader2, Volume2, Video, Download, AlertTriangle, CheckCircle2, RefreshCw, AudioLines } from 'lucide-react';
 import {
   probeBackend,
   submitJob,
@@ -147,6 +147,7 @@ function VoiceTab({
   const [status, setStatus] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [sample, setSample] = useState<File | null>(null);
 
   useEffect(
     () => () => {
@@ -171,6 +172,28 @@ function VoiceTab({
       setPreview(url);
       setStatus(done.message ?? 'Speech ready');
       onAudioReady?.(blob, `Voice (${caps.tts.voices.find((v) => v.id === voice)?.label ?? voice})`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function matchSample() {
+    if (!sample) return;
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const job = await submitJob('voiceclone', { text, voice, speed, pitch }, sample);
+      const done = await waitForJob(job.id);
+      if (done.state === 'error') throw new Error(done.message ?? 'Voice match failed');
+      const blob = await fetchJobOutput(done);
+      if (preview) URL.revokeObjectURL(preview);
+      const url = URL.createObjectURL(blob);
+      setPreview(url);
+      setStatus(done.message ?? 'Voice match ready');
+      onAudioReady?.(blob, 'Voice (matched to your sample)');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -226,6 +249,32 @@ function VoiceTab({
       <NumberRow label="Speed" value={speed} min={80} max={450} onChange={setSpeed} suffix="wpm" />
       <NumberRow label="Pitch" value={pitch} min={0} max={99} onChange={setPitch} />
 
+      <label
+        style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, cursor: 'pointer' }}
+        data-testid="voice-sample-label"
+      >
+        <span className="dim" style={{ width: 44 }}>Sample</span>
+        <input
+          type="file"
+          accept="audio/*"
+          disabled={busy}
+          onChange={(e) => setSample(e.target.files?.[0] ?? null)}
+          style={{ flex: 1, fontSize: 10 }}
+          aria-label="Voice sample to match"
+        />
+      </label>
+      {sample && (
+        <button
+          className="btn btn-sm btn-gold"
+          onClick={() => void matchSample()}
+          disabled={disabled}
+          data-testid="voice-clone"
+          title="Analyse the sample's pitch and pace, then speak the script at the same pitch and pace"
+        >
+          <AudioLines size={12} /> Match sample & speak
+        </button>
+      )}
+
       <button className="btn btn-sm" onClick={generate} disabled={disabled} data-testid="tts-generate">
         {busy ? <Loader2 size={12} className="spin" /> : <Volume2 size={12} />}
         {busy ? ' Generating…' : ' Generate speech'}
@@ -248,6 +297,10 @@ function VoiceTab({
       <p className="faint" style={{ fontSize: 9.5, lineHeight: 1.5 }}>
         Engine: {caps.tts.engine}. Formant synthesis, offline — clear but noticeably synthetic.
         Neural voices need model weights this machine cannot download.
+        <br />
+        <strong>Voice match</strong> measures your sample's pitch (median F0) and pace (syllable
+        rate) and re-synthesises at those values — pitch &amp; pace transfer, not a neural clone:
+        the timbre stays the engine's own.
       </p>
     </div>
   );
