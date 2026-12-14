@@ -44,6 +44,7 @@ import { cutPointsFromBeats } from '../src/lib/timeline/beatCut';
 import { createTemplate, slotAt as templateSlotAt } from '../src/lib/text/templates';
 import { setClipMask, setAudioEffects, updateTemplateSlot, setKeyframeEase, setKeyframeCurve } from '../src/lib/timeline/project';
 import { joinContiguousClips } from '../src/lib/timeline/project';
+import { autosaveInfo, restoreAutosave, autosaveProject, clearAutosave, savedAgoLabel } from '../src/lib/timeline/autosave';
 import { addTrackItem, moveTrackItemToTrack, setTrackFlag, itemsAt, splitTrackItem, tracksDuration, videoTracksTopDown, defaultTracks, trackKind } from '../src/lib/timeline/tracks';
 import { SPLIT_LAYOUTS, splitRects } from '../src/lib/fx/splitScreen';
 import { newAdjustmentLayer, adjustmentFilterCss, adjustmentTint, activeAdjustments } from '../src/lib/fx/adjust';
@@ -1537,4 +1538,19 @@ pending.push((async () => {
   const r3 = joinContiguousClips(three, ['a', 'b', 'c']);
   ok('three touching pieces collapse to one', r3.joined === 2 && r3.project.clips.length === 1, `joined=${r3.joined}`);
   ok('a lone clip is refused', joinContiguousClips(p, ['a']).joined === 0);
+}
+
+// 23) Autosave — JSON round-trip guards and the "saved ago" label
+{
+  ok('autosaveInfo is null without localStorage', autosaveInfo() === null);
+  pending.push((async () => {
+    ok('restoreAutosave is null without localStorage', (await restoreAutosave()) === null);
+    ok('autosaveProject reports failure instead of throwing', (await autosaveProject(emptyProject('x'), {} as never)) === null);
+    await clearAutosave(); // must not throw either
+    ok('clearAutosave is safe without storage', true);
+  })());
+  ok('“just now” label under five seconds', savedAgoLabel(1000, 4000) === 'saved just now');
+  ok('“saved 20s ago” label', savedAgoLabel(1000, 21000) === 'saved 20s ago');
+  ok('“saved 3m ago” label', savedAgoLabel(0, 180000) === 'saved 3m ago');
+  ok('a future timestamp still reads as just saved', savedAgoLabel(9999, 1000) === 'saved just now');
 }

@@ -164,7 +164,7 @@ are in our architecture:
 | 10 | **Save video frame as PNG/JPG** | **Already existed.** Frame lane → click to download (`captureFrameNow`, `captureFrameAt`). |
 | 11 | **Merge selected clips** | **Built as Join (the exact half).** Shift-click clips, then **Join**: contiguous pieces that share one file, one speed and run forward in that source collapse into one clip — no re-encode, undo restores the pieces. Cross-file merging would need per-clip sources in the exporter (not in this model), so a mixed selection is refused with a notice instead of faked. |
 | 12 | **Mask shapes** | **Built.** Added **Linear** and **Mirror** (a band with Thickness), **Invert**, and **Rotation** to the existing Circle/Ellipse/Rectangle/Triangle/Hexagon/Star/Heart; the shared path model is used by preview and export. |
-| 13 | **Autosave** | **Not applicable.** This editor has no project save/load at all (the project lives in memory), so there is nothing to autosave yet. |
+| 13 | **Autosave** | **Built.** The project autosaves 1.2 s after each edit (localStorage) and the source media is stored in IndexedDB when it is ≤ 180 MB; the header shows “saved 12s ago”, a manual **Save** button, and on a fresh tab a **Restore last project** button that reopens the project with its media. Browser-verified: split → autosave → reload → Restore → 2 clips back and editable. |
 | 14 | **Keyboard shortcuts** | **Built.** `B` razor, `Q`/`W` cut left/right, `N` snap, `M` clip mute, `Space` play/pause, `←/→` one frame, `Home/End`. |
 | 15 | **Export summary** | **Built.** `exportSummary` renders `1920 × 1080 · 30 fps · H.264` (with `10-bit` when asked); codec cards read "Not on this device" when the browser cannot encode them. |
 | 16 | **Codec choice: H.264 / HEVC / AV1, 10-bit** | **Built as far as the browser allows.** Real `MediaRecorder` mime candidates per codec (`codecCandidates`); an unavailable encoder is shown disabled and the export **throws** rather than substituting another codec. 10-bit is a request, not guaranteed — the 10-bit checkbox says so. |
@@ -178,8 +178,10 @@ are in our architecture:
   device" unless the browser exposes those encoders (Chromium in this sandbox
   does not encode HEVC). The export raises a clear error instead of silently
   writing H.264. 10-bit is a request; MediaRecorder may still write 8-bit.
-- **Cross-file merge, autosave, voice cloning, multiple timelines and smart
-  brush** are recorded above as *not built*, not claimed.
+- **Cross-file merge, voice cloning, multiple timelines and smart brush** are
+  recorded above as *not built*, not claimed. Media above the 180 MB autosave
+  cap saves the project JSON but not the file (the button hides when there is
+  no stored media, so it never promises a restore it cannot do).
 - **Panel-layout / tab-level UI was not rebuilt**; this pass adds the timeline
   vocabulary, the keyframe curve editor, mask shapes, the meter, codec and
   bitrate handling, and audio detach — inside the existing panel layout.
@@ -188,8 +190,9 @@ are in our architecture:
 
 - `scripts/smoke.ts` §20 (snap, cut left/right, razor, meter, bitrate,
   envelope), §21 (mask path: linear, mirror band width, rotation) and §22
-  (join: contiguous, gapped, mixed source, speed, reverse, three-in-a-row).
-- **481 smoke asserts pass.**
+  (join: contiguous, gapped, mixed source, speed, reverse, three-in-a-row) and
+  §23 (autosave guards + the saved-ago label).
+- **489 smoke asserts pass.**
 - Browser proofs (headless Chromium): razor click splits a clip; `Q` cuts;
   lock refuses drags; snap toggle; detach makes an A-lane item and Reattach
   removes it; meter fill 14.9 % on a 440 Hz tone; keyframe curve editor renders
