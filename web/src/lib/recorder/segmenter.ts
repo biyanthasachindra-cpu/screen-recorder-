@@ -45,15 +45,32 @@ export async function ensureSegmenter(): Promise<any | null> {
       }
     }
     const vision = await FilesetResolver.forVisionTasks(wasmBase);
+    // NOTE: the CDN model ships ModelMetadata (incl. NormalizationOptions); the
+    // copy vendored for the legacy engine does not, and Tasks-Vision refuses a
+    // metadata-less float32 model, so this must stay a full model, not that one.
     const modelAssetPath =
       (typeof localStorage !== 'undefined' && localStorage.getItem('framecast.segmenterModelUrl')) ||
       DEFAULT_MODEL_URL;
-    segmenterInstance = await ImageSegmenter.createFromOptions(vision, {
-      baseOptions: { modelAssetPath, delegate: 'GPU' },
-      outputCategoryMask: true,
-      outputConfidenceMasks: false,
-      runningMode: 'VIDEO',
-    });
+    // GPU is fastest, but headless / software-rendered browsers often have no
+    // WebGL context at all. Fall back to the CPU delegate instead of giving up.
+    const build = (delegate: 'GPU' | 'CPU') =>
+      ImageSegmenter.createFromOptions(vision, {
+        baseOptions: { modelAssetPath, delegate },
+        outputCategoryMask: true,
+        outputConfidenceMasks: false,
+        runningMode: 'VIDEO',
+      });
+    let gpuError: unknown = null;
+    try {
+      segmenterInstance = await build('GPU');
+    } catch (e) {
+      gpuError = e;
+      segmenterInstance = null;
+    }
+    if (!segmenterInstance) {
+      console.warn('[segmenter] GPU delegate failed, retrying on CPU:', gpuError);
+      segmenterInstance = await build('CPU');
+    }
     initError = null;
     return segmenterInstance;
   } catch (e: any) {
@@ -63,10 +80,24 @@ export async function ensureSegmenter(): Promise<any | null> {
   }
 }
 
+// Test seam: lets an automated browser check drive the cutout compositing with a
+// deterministic mask when no GPU is available (headless CI has no WebGL, so the
+// real segmenter cannot initialise). Never set in normal use.
+export function __setPersonMaskOverrideForTests(
+  fn: ((source: HTMLVideoElement | HTMLCanvasElement, timestampMs: number) => Promise<PersonMask | null>) | null,
+): void {
+  maskOverride = fn;
+}
+
+let maskOverride:
+  | ((source: HTMLVideoElement | HTMLCanvasElement, timestampMs: number) => Promise<PersonMask | null>)
+  | null = null;
+
 export async function getPersonMask(
   source: HTMLVideoElement | HTMLCanvasElement,
   timestampMs: number,
 ): Promise<PersonMask | null> {
+  if (maskOverride) return maskOverride(source, timestampMs);
   const forced =
     typeof localStorage !== 'undefined' ? localStorage.getItem('framecast.segmenterBackend') : null;
   if (forced === 'legacy') {

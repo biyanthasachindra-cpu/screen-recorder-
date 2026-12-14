@@ -5,9 +5,11 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useReducer,
   useRef,
+  useState,
 } from 'react';
 import type {
   AppSettings,
@@ -17,9 +19,13 @@ import type {
   StudioStep,
 } from '../types';
 import { emptyProject, splitClipAt, deleteClipRipple, trimClip, repackClips, projectDuration, clipDuration } from '../lib/timeline/project';
+import { deleteClipByMode, trimClipByMode, moveClipByMode } from '../lib/timeline/mainTrack';
 import { buildSurpriseEdit } from '../lib/timeline/surprise';
 import { generateAutoZooms, generateClickZooms, type ZoomIntensity } from '../lib/fx/autoZoom';
 import { uid } from '../lib/captions/srt';
+import { clearAllMotionKnots, clearAudioProcessing } from '../lib/audio/runtime';
+import { autosaveProject, restoreAutosave, autosaveInfo } from '../lib/timeline/autosave';
+import { clearAllInterpolatedClips, clearFrameCache } from '../lib/fx/frameInterp';
 
 export interface Toast {
   id: string;
@@ -50,10 +56,6 @@ const defaultSettings: AppSettings = {
   webcam: true,
   hfToken: '',
   whisperModel: 'SinhaSpeech/whisper-small-sinhala-run12-best',
-  translateModel: 'Xenova/nllb-200-distilled-600M',
-  autoCaptureFrames: true,
-  autoZoom: true,
-  highlightWords: true,
 };
 
 const defaultExport: ExportSettings = {
@@ -65,14 +67,17 @@ const defaultExport: ExportSettings = {
   blurBackground: true,
   burnCaptions: true,
   secondaryLayer: true,
-  audioBitrate: 192,
   includeSfx: true,
   music: 'none' as const,
   musicGain: 0.3,
   background: 'blur' as const,
+  backgroundColor: '#1e293b',
   videoPadding: 0.05,
   cornerRadius: 0.032,
   shadow: 0.5,
+  aspect: '16:9' as const,
+  motionBlur: 0,
+  sharpen: 0,
 };
 
 const initialState: StudioState = {
@@ -103,7 +108,8 @@ type Action =
   | { type: 'setExportSettings'; patch: Partial<ExportSettings> }
   | { type: 'setBusy'; busy: string | null }
   | { type: 'surprise'; project: Project; label: string; notes: string[]; seed: number }
-  | { type: 'setSurpriseMeta'; label: string | null; notes: string[] };
+  | { type: 'setSurpriseMeta'; label: string | null; notes: string[] }
+  | { type: 'restore'; project: Project; exportSettings?: ExportSettings; url?: string; step?: StudioStep };
 
 function pushHistory(state: StudioState, next: Project): StudioState {
   return {
@@ -137,6 +143,14 @@ function reducer(state: StudioState, action: Action): StudioState {
         assets: { frames: action.frames ?? [] },
         cursorTrack: action.cursorTrack,
       };
+      // Runtime caches are keyed by clip id and by "program": ids from the
+      // previous recording would otherwise leak into this one. In particular a
+      // prepared audio buffer from the last video would be mixed into the next
+      // export.
+      clearAllMotionKnots();
+      clearAudioProcessing();
+      clearAllInterpolatedClips();
+      clearFrameCache();
       return {
         ...state,
         project,
@@ -187,6 +201,18 @@ function reducer(state: StudioState, action: Action): StudioState {
       };
     case 'setSurpriseMeta':
       return { ...state, surpriseLabel: action.label, lastSurpriseNotes: action.notes };
+    case 'restore': {
+      const project = action.url ? { ...action.project, sourceUrl: action.url } : action.project;
+      return {
+        ...state,
+        project,
+        exportSettings: action.exportSettings ? { ...state.exportSettings, ...action.exportSettings } : state.exportSettings,
+        past: [],
+        future: [],
+        selectedClipId: project.clips[0]?.id ?? null,
+        step: action.step ?? 'edit',
+      };
+    }
     default:
       return state;
   }
@@ -209,10 +235,17 @@ export interface StudioContextValue {
   redo: () => void;
   setSettings: (patch: Partial<AppSettings>) => void;
   setExportSettings: (patch: Partial<ExportSettings>) => void;
+  /** Reopen the last autosaved project (media included when it was stored). */
+  restoreAutosaved: () => Promise<boolean>;
+  /** Save now (autosave runs itself; this is the manual "Save" path). */
+  saveNow: () => Promise<void>;
+  /** Autosave timestamp, for the header's save state. */
+  savedAt: number | null;
   setCaptions: (segments: CaptionSegment[]) => void;
   updateWord: (segmentId: string, wordId: string, patch: Partial<CaptionSegment['words'][number]>) => void;
   applyStyleToAll: (styleId: string, layer?: 'primary' | 'secondary') => void;
   applyStyleToSegment: (segmentId: string, styleId: string) => void;
+  applyStyleToSegments: (segmentIds: string[], styleId: string) => void;
   buildSecondaryLayer: () => void;
   setLayerStyle: (layer: 'primary' | 'secondary', styleId: string) => void;
   removeSegment: (segmentId: string) => void;
@@ -228,10 +261,48 @@ const StudioContext = createContext<StudioContextValue | null>(null);
 export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initialState);
   const importBlob = useRef<Blob | null>(null);
+  const [savedAt, setSavedAt] = useState<number | null>(() => autosaveInfo()?.at ?? null);
 
   const toast = useCallback((kind: Toast['kind'], message: string) => dispatch({ type: 'toast', kind, message }), []);
   const dismissToast = useCallback((id: string) => dispatch({ type: 'dismissToast', id }), []);
   const setStep = useCallback((step: StudioStep) => dispatch({ type: 'step', step }), []);
+  // Autosave: write the project 1.2 s after the last edit. The media blob is
+  // written too when it is small enough, so a reload can restore the source.
+  useEffect(() => {
+    if (!state.project.sourceUrl) return;
+    const timer = window.setTimeout(() => {
+      void autosaveProject(state.project, state.exportSettings, importBlob.current).then((meta) => {
+        if (meta) setSavedAt(meta.at);
+      });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [state.project, state.exportSettings]);
+
+  const saveNow = useCallback(async () => {
+    const meta = await autosaveProject(state.project, state.exportSettings, importBlob.current);
+    if (meta) {
+      setSavedAt(meta.at);
+      toast('success', 'Project saved');
+    } else {
+      toast('warn', 'Could not save — browser storage is blocked or full');
+    }
+  }, [state.project, state.exportSettings, toast]);
+
+  const restoreAutosaved = useCallback(async () => {
+    const saved = await restoreAutosave();
+    if (!saved) return false;
+    let url: string | undefined;
+    if (saved.media) {
+      url = URL.createObjectURL(saved.media);
+      importBlob.current = saved.media;
+    }
+    // Without stored media the saved blob: URL is stale, so keep the project
+    // without a source rather than pointing at a dead URL.
+    if (!url) return false;
+    dispatch({ type: 'restore', project: saved.project, exportSettings: saved.exportSettings, url, step: 'edit' });
+    return true;
+  }, []);
+
   const loadSource = useCallback(
     (name: string, url: string, duration: number, frames?: Project['assets']['frames'], cursorTrack?: Project['cursorTrack']) =>
       dispatch({ type: 'loadSource', name, url, duration, frames, cursorTrack }),
@@ -263,9 +334,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [mutateProject, toast],
   );
 
-  const deleteClip = useCallback((id: string) => mutateProject((p) => deleteClipRipple(p, id)), [mutateProject]);
+  // Routed through the main-track mode so Quick closes gaps and Pro honours
+  // absolute timestamps. Both behaviours are real edits, not a UI toggle.
+  const deleteClip = useCallback((id: string) => mutateProject((p) => deleteClipByMode(p, id)), [mutateProject]);
   const trimClipAction = useCallback(
-    (id: string, edge: 'start' | 'end', deltaSec: number) => mutateProject((p) => trimClip(p, id, edge, deltaSec)),
+    (id: string, edge: 'start' | 'end', deltaSec: number) =>
+      mutateProject((p) =>
+        trimClipByMode(p, id, edge, deltaSec, (v, lo, hi) => Math.min(hi, Math.max(lo, v))),
+      ),
     [mutateProject],
   );
   const selectClip = useCallback((id: string | null) => dispatch({ type: 'selectClip', id }), []);
@@ -308,6 +384,18 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         ...p,
         captions: p.captions.map((seg) => (seg.id === segmentId ? { ...seg, styleId } : seg)),
       })),
+    [mutateProject],
+  );
+
+  // Restyle a set of caption lines in one undo step (multi-select restyle).
+  const applyStyleToSegments = useCallback(
+    (segmentIds: string[], styleId: string) => {
+      const ids = new Set(segmentIds);
+      mutateProject((p) => ({
+        ...p,
+        captions: p.captions.map((seg) => (ids.has(seg.id) ? { ...seg, styleId } : seg)),
+      }));
+    },
     [mutateProject],
   );
 
@@ -380,6 +468,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setStep,
       toast,
       dismissToast,
+      restoreAutosaved,
+      saveNow,
+      savedAt,
       loadSource,
       setProjectName,
       mutateProject,
@@ -396,6 +487,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       updateWord,
       applyStyleToAll,
       applyStyleToSegment,
+      applyStyleToSegments,
       buildSecondaryLayer,
       setLayerStyle,
       removeSegment,
@@ -405,7 +497,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       addClickZooms,
       importBlob,
     }),
-    [state, setStep, toast, dismissToast, loadSource, setProjectName, mutateProject, replaceProject, splitAtTime, deleteClip, trimClipAction, selectClip, undo, redo, setSettings, setExportSettings, setCaptions, updateWord, applyStyleToAll, applyStyleToSegment, buildSecondaryLayer, setLayerStyle, removeSegment, surpriseMe, generateZooms, clearAutoZooms],
+    [state, setStep, toast, dismissToast, restoreAutosaved, saveNow, savedAt, loadSource, setProjectName, mutateProject, replaceProject, splitAtTime, deleteClip, trimClipAction, selectClip, undo, redo, setSettings, setExportSettings, setCaptions, updateWord, applyStyleToAll, applyStyleToSegment, applyStyleToSegments, buildSecondaryLayer, setLayerStyle, removeSegment, surpriseMe, generateZooms, clearAutoZooms],
   );
 
   return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>;

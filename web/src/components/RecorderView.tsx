@@ -488,12 +488,13 @@ export default function RecorderView() {
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Sparkles size={13} color="#f5c518" /> Speech-following auto zoom to the words that matter</div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><CaptionsIcon size={13} color="#3ddc84" /> Word-by-word Sinhala / English / mixed AI captions</div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Wand2 size={13} color="#b455ff" /> “Surprise Me” — a full edit in one click</div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Sparkles size={13} color="#7cc4ff" /> AI engines are mapped stage-by-stage on the AI Models page (Record → Edit → Captions → Export)</div>
             </div>
           </div>
 
           {!recording && (
-            <button className="btn btn-ghost btn-block" onClick={() => setStep('models')}>
-              See the AI models that power Sinhala captions →
+            <button className="btn btn-ghost btn-block" onClick={() => setStep('models')} title="Live map of every AI engine wired into each stage">
+              See how AI works in Record · Edit · Captions →
             </button>
           )}
         </div>

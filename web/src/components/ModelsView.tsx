@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   Boxes,
   CheckCircle2,
@@ -18,15 +18,30 @@ import { useStudio } from '../state/store';
 import { HF_MODELS, probeModel } from '../lib/models/hf';
 import { evaluateNsina } from '../lib/models/nsina';
 import { transcribeAudio } from '../lib/captions/whisper';
+import {
+  captionWords,
+  captionLayersPresent,
+  lowConfidenceWords,
+  captionModelLabel,
+  speechZoomCount,
+  clickZoomCount,
+  cursorSamples,
+  clickSamples,
+  readSegmenterBackend,
+  geminiKeySet,
+  hfTokenSet,
+} from '../lib/models/engines';
+import { Monitor, Scissors, Captions as CaptionsStage, FileDown } from 'lucide-react';
 
 type ProbeState = { status: 'idle' | 'checking' | 'ok' | 'bad'; detail?: string };
 
 const SINHALA_TEST_LINE = 'අපි අද කතා කරන්නේ සිංහල සහ ඉංග්‍රීසි කැප්ෂන් ගැන';
 
 export default function ModelsView() {
-  const { state, toast, setSettings } = useStudio();
+  const { state, toast, setSettings, setStep } = useStudio();
   const [probes, setProbes] = useState<Record<string, ProbeState>>({});
   const [tokenDraft, setTokenDraft] = useState(state.settings.hfToken);
+  const [geminiDraft, setGeminiDraft] = useState(() => { try { return localStorage.getItem('framecast.geminiKey') ?? ''; } catch { return ''; } });
   const [nsinaRunning, setNsinaRunning] = useState(false);
   const [nsinaRows, setNsinaRows] = useState<{ reference: string; hypothesis: string; wer: number; index: number }[]>([]);
   const [nsinaMean, setNsinaMean] = useState<number | null>(null);
@@ -49,6 +64,47 @@ export default function ModelsView() {
     })();
   }, []);
 
+  // ── Live stats for the engine board ─────────────────────────────────────
+  const modelShort = captionModelLabel(state.settings.whisperModel);
+  const primaryWordCount = captionWords(state.project);
+  const lowConf = lowConfidenceWords(state.project);
+  const layersPresent = captionLayersPresent(state.project);
+  const speechZooms = speechZoomCount(state.project.zooms);
+  const clickZooms = clickZoomCount(state.project.zooms);
+  const cursorN = cursorSamples(state.project);
+  const clicksN = clickSamples(state.project);
+  const segBackend = readSegmenterBackend();
+  const geminiSet = geminiKeySet();
+  const hfSet = hfTokenSet();
+  const es = state.exportSettings;
+  const aiEffects = [es.blurBackground && 'background blur', es.textBehindPerson && 'text-behind-person', es.greenScreen && 'green screen'].filter(Boolean) as string[];
+
+  const stageCard = (
+    num: number,
+    icon: ReactNode,
+    title: string,
+    rows: { name: string; role: string }[],
+    status: string,
+    ready: boolean,
+    cta: string,
+    onCta: () => void,
+  ) => (
+    <div className="panel engine-card" key={title}>
+      <div className="engine-stage"><span className="stage-num">{num}</span>{icon}{title}</div>
+      {rows.map((r) => (
+        <div className="engine-row" key={r.name}>
+          <div className="engine-name">{r.name}</div>
+          <div className="engine-role">{r.role}</div>
+        </div>
+      ))}
+      <div className={`engine-status${ready ? ' ready' : ''}`}>{status}</div>
+      <div className="engine-foot">
+        <span className="faint" style={{ fontSize: 9.5, textTransform: 'uppercase', letterSpacing: 0.6 }}>wired into this stage</span>
+        <button className="btn btn-sm btn-ghost" onClick={onCta}>{cta} →</button>
+      </div>
+    </div>
+  );
+
   const probeAll = async () => {
     for (const model of HF_MODELS) {
       setProbes((p) => ({ ...p, [model.id]: { status: 'checking' } }));
@@ -63,6 +119,15 @@ export default function ModelsView() {
     void probeAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const saveGeminiKey = () => {
+    const value = geminiDraft.trim();
+    try {
+      if (value) localStorage.setItem('framecast.geminiKey', value);
+      else localStorage.removeItem('framecast.geminiKey');
+    } catch {}
+    toast('success', value ? 'Gemini key saved locally — captions can now be polished with Gemini' : 'Gemini key cleared');
+  };
 
   const saveToken = () => {
     setSettings({ hfToken: tokenDraft.trim() });
@@ -124,12 +189,73 @@ export default function ModelsView() {
           <div>
             <div className="h1" style={{ display: 'flex', alignItems: 'center', gap: 10 }}><Boxes size={24} color="#f5c518" /> AI Models &amp; Benchmarks</div>
             <p className="dim" style={{ marginTop: 6, maxWidth: 720, lineHeight: 1.55 }}>
-              Every model requested for this project, wired in with an honest integration path. Sinhala Whisper models
-              run <strong>entirely in your browser</strong> (WebGPU → WASM fallback); Sinhala TTS ships as local recipes
-              because Piper and F5-TTS are native runtimes, not browser engines; NSINA evaluates caption accuracy.
+              The board below maps <strong>every AI engine to the part of FrameCast it powers</strong> — record, edit, captions, export —
+              with live stats from your project. Sinhala Whisper models run <strong>entirely in your browser</strong> (WebGPU → WASM fallback);
+              Sinhala TTS ships as local recipes because Piper and F5-TTS are native runtimes, not browser engines; NSINA evaluates caption accuracy.
             </p>
           </div>
           <button className="btn btn-ghost" onClick={() => void probeAll()}><RefreshCw size={15} /> Re-check hub</button>
+        </div>
+
+        {/* AI engines by stage — live map of where every engine is wired in */}
+        <div className="engine-board" aria-label="AI engines by pipeline stage">
+          {stageCard(
+            1, <Monitor size={13} color="#4aa3ff" />, 'Record',
+            [
+              { name: 'Person segmentation · selfie_segmentation (bundled)', role: 'Webcam background blur while you speak — model committed in-repo, works fully offline (Tasks-Vision with legacy WASM fallback).' },
+              { name: 'Activity detector + pointer tracker (~25 Hz)', role: 'Drives auto frame capture and the click-zoom timeline — no model download, pixel-diff and cursor sampling.' },
+            ],
+            `${segBackend === 'auto' ? 'Engine: auto (in-repo, offline)' : `Engine: ${segBackend} forced`} · ${cursorN} cursor samples · ${clicksN} clicks · ${state.project.assets.frames.length} frames`,
+            true,
+            'Open Recorder',
+            () => state.step !== 'record' && setStep('record'),
+          )}
+          {stageCard(
+            2, <Scissors size={13} color="#f5c518" />, 'Edit',
+            [
+              { name: 'Speech-timed auto zoom', role: 'Whisper word timestamps land eased zoom bursts on the words speech makes important (1.18/1.32/1.5×).' },
+              { name: 'Click zooms (burst clustering)', role: 'Clicks are merged into bursts and given one 1.55× hold each — Screen-Studio-style, from your recorded pointer track.' },
+              { name: 'Scene-cut frame capture', role: '8×8 luma grid diff flags cut points and auto-captures frames for the project.' },
+            ],
+            `${speechZooms} speech zoom keyframes · ${clickZooms} click-zoom keyframes · ${state.project.assets.frames.length} frames`,
+            speechZooms + clickZooms > 0,
+            'Open Editor',
+            () => setStep('edit'),
+          )}
+          {stageCard(
+            3, <CaptionsStage size={13} color="#3ddc84" />, 'AI Captions',
+            [
+              { name: `Whisper ASR · ${modelShort}`, role: 'Word-by-word Sinhala / English / mixed transcription, entirely in-browser (word_timestamps).' },
+              { name: 'NLLB-200-distilled-600M', role: 'Sinhala ↔ English + 6 more languages — second layer, layer stack, fully editable afterwards.' },
+              { name: 'Gemini polish (your own key)', role: 'Punctuation / spelling / ASR cleanup after Whisper. Browser → Google direct; key stays in your localStorage.' },
+            ],
+            `${primaryWordCount} words timed${lowConf ? ` · ${lowConf} to check` : ''} · layers: ${layersPresent.join(' + ') || 'none yet'} · Gemini key ${geminiSet ? 'saved' : 'not set'}`,
+            primaryWordCount > 0,
+            'Open Captions',
+            () => setStep('captions'),
+          )}
+          {stageCard(
+            4, <FileDown size={13} color="#ff8a3d" />, 'Export',
+            [
+              { name: 'Canvas compositor + person segmentation', role: 'Green screen (#00FF00), text-behind-person and background blur — same bundled offline segmentation model.' },
+              { name: 'Caption burn-in from word timeline', role: 'Abhaya Libre Sinhala rendering (FM-Abhaya-compatible), up to 4K UHD with padding / corners / shadow.' },
+            ],
+            aiEffects.length ? `AI effects active: ${aiEffects.join(' · ')}` : 'No AI person effects enabled (toggle in Export)',
+            aiEffects.length > 0,
+            'Open Export',
+            () => setStep('export'),
+          )}
+          {stageCard(
+            5, <Boxes size={13} color="#b455ff" />, 'Models',
+            [
+              { name: 'NSINA benchmark (WER)', role: 'Streams NSINA audio, transcribes with your selected caption model and reports word error rate.' },
+              { name: 'Hugging Face hub probes', role: 'Live availability checks for the requested ASR / TTS models + token support for gated repos.' },
+            ],
+            hfSet ? 'HF token saved locally' : 'No HF token — hub probes still work for public models',
+            true,
+            'Run NSINA benchmark',
+            () => document.querySelector('.models-grid')?.parentElement?.scrollTo({ top: 0 }) ?? window.scrollTo({ top: 0, behavior: 'smooth' }),
+          )}
         </div>
 
         {/* Runtime capabilities */}
@@ -245,6 +371,29 @@ python scripts/sinhala_tts.py --engine f5 \
               )}
             </div>
           )}
+        </div>
+
+        {/* Gemini key (your own) */}
+        <div className="panel" style={{ padding: 16, marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="h2" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><KeyRound size={14} /> Gemini polish <span className="faint" style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>(optional, your own key)</span></div>
+          <p className="dim" style={{ fontSize: 11.5, lineHeight: 1.6 }}>
+            Optional accuracy boost: after Whisper generates captions, Gemini can fix punctuation, Sinhala spelling and obvious
+            ASR mistakes. Audio and text go from your browser directly to Google — FrameCast never sees the key or the content.
+            Keys come from Google AI Studio and have their own free tier and quota. Stored in localStorage only.
+          </p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              type="password"
+              value={geminiDraft}
+              onChange={(e) => setGeminiDraft(e.target.value)}
+              placeholder="AIza…"
+              autoComplete="off"
+              spellCheck={false}
+              style={{ flex: 1, background: 'var(--panel-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '9px 11px', fontSize: 12.5, outline: 'none' }}
+            />
+            <button className="btn btn-sm btn-gold" onClick={saveGeminiKey}>Save</button>
+          </div>
+          <p className="faint" style={{ fontSize: 10.5, display: 'flex', gap: 6 }}><Info size={11} style={{ flexShrink: 0, marginTop: 1 }} /> Optional. Word timings are always kept on same word counts and re-spread evenly otherwise. Nothing is sent anywhere until you click “Polish with Gemini” in the caption editor.</p>
         </div>
 
         {/* HF token */}
