@@ -38,8 +38,8 @@ Voice Polish creates a new MP4; it does not silently replace media in an existin
 
 ## FrameCast Studio Web (browser edition) — new
 
-A Capify-class, **browser-based** all-in-one screen recorder, video editor and AI caption generator lives in [`web/`](web/) — with native
-**Sinhala / English / mixed** caption support, 67 caption styles (53 Capify-matching + 14 ported from Bunny's Caption
+An all-in-one, **browser-based** professional screen recorder, video editor and AI caption generator lives in [`web/`](web/) — with native
+**Sinhala / English / mixed** caption support, 67 caption styles (53 built for this studio's feature set + 14 ported from Bunny's Caption
 Plugin with the author's authorization), Whisper Sinhala ASR in-browser, Singlish→Sinhala transliteration, script↔audio
 sync, bilingual caption layers, text-behind-person, auto background blur, green-screen export, up to 4K MP4 export,
 Surprise Me one-click edits and an NSINA WER benchmark. See [`web/README.md`](web/README.md). Quick start:

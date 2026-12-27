@@ -13,7 +13,15 @@ export type SfxName =
   | 'sub-drop'
   | 'notification'
   | 'keyboard'
-  | 'airhorn';
+  | 'airhorn'
+  | 'swish'
+  | 'thud'
+  | 'sparkle'
+  | 'riser-short'
+  | 'heartbeat'
+  | 'tape-stop'
+  | 'cash'
+  | 'boing';
 
 export const SFX_LIBRARY: { id: SfxName; label: string; hint: string }[] = [
   { id: 'whoosh', label: 'Whoosh', hint: 'Fast motion accent' },
@@ -28,6 +36,14 @@ export const SFX_LIBRARY: { id: SfxName; label: string; hint: string }[] = [
   { id: 'notification', label: 'Notification', hint: 'Pling' },
   { id: 'keyboard', label: 'Keyboard Burst', hint: 'Typing effect' },
   { id: 'airhorn', label: 'Airhorn', hint: 'Hype accent' },
+  { id: 'swish', label: 'Swish', hint: 'Fast wipe / reveal' },
+  { id: 'thud', label: 'Thud', hint: 'Low impact hit' },
+  { id: 'sparkle', label: 'Sparkle', hint: 'Magic / glitter tail' },
+  { id: 'riser-short', label: 'Short Riser', hint: 'Half-second build' },
+  { id: 'heartbeat', label: 'Heartbeat', hint: 'Double thump' },
+  { id: 'tape-stop', label: 'Tape Stop', hint: 'Record stop spin-down' },
+  { id: 'cash', label: 'Cash', hint: 'Register cha-ching' },
+  { id: 'boing', label: 'Boing', hint: 'Cartoon spring' },
 ];
 
 function envGain(ctx: BaseAudioContext, when: number, peak: number, attack: number, decay: number) {
@@ -172,6 +188,105 @@ export function playSfx(
         o.connect(g).connect(out);
         o.start(t + i * 0.055); o.stop(t + i * 0.055 + 0.05);
       }
+      break;
+    }
+    case 'swish': {
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuffer(ctx, 0.3);
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(1800, t);
+      hp.frequency.exponentialRampToValueAtTime(6000, t + 0.22);
+      const g = envGain(ctx, t, 0.7, 0.02, 0.24);
+      src.connect(hp).connect(g).connect(out);
+      src.start(t); src.stop(t + 0.32);
+      break;
+    }
+    case 'thud': {
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(120, t);
+      o.frequency.exponentialRampToValueAtTime(38, t + 0.22);
+      const g = envGain(ctx, t, 0.95, 0.004, 0.3);
+      o.connect(g).connect(out);
+      o.start(t); o.stop(t + 0.36);
+      break;
+    }
+    case 'sparkle': {
+      [0, 0.06, 0.13, 0.21, 0.3].forEach((dt, i) => {
+        const o = ctx.createOscillator();
+        o.type = 'triangle';
+        o.frequency.value = 1800 + i * 420;
+        const g = envGain(ctx, t + dt, 0.22, 0.004, 0.18);
+        o.connect(g).connect(out);
+        o.start(t + dt); o.stop(t + dt + 0.22);
+      });
+      break;
+    }
+    case 'riser-short': {
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(180, t);
+      o.frequency.exponentialRampToValueAtTime(1600, t + 0.48);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(600, t);
+      lp.frequency.exponentialRampToValueAtTime(7200, t + 0.48);
+      const g = envGain(ctx, t, 0.4, 0.05, 0.46);
+      o.connect(lp).connect(g).connect(out);
+      o.start(t); o.stop(t + 0.55);
+      break;
+    }
+    case 'heartbeat': {
+      [0, 0.2].forEach((dt, i) => {
+        const o = ctx.createOscillator();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(90, t + dt);
+        o.frequency.exponentialRampToValueAtTime(46, t + dt + 0.13);
+        const g = envGain(ctx, t + dt, i === 0 ? 0.9 : 0.65, 0.006, 0.16);
+        o.connect(g).connect(out);
+        o.start(t + dt); o.stop(t + dt + 0.2);
+      });
+      break;
+    }
+    case 'tape-stop': {
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuffer(ctx, 0.75);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(6000, t);
+      lp.frequency.exponentialRampToValueAtTime(180, t + 0.7);
+      const g = envGain(ctx, t, 0.55, 0.02, 0.7);
+      src.connect(lp).connect(g).connect(out);
+      src.start(t); src.stop(t + 0.78);
+      break;
+    }
+    case 'cash': {
+      [0, 0.11].forEach((dt, i) => {
+        const o = ctx.createOscillator();
+        o.type = 'square';
+        o.frequency.value = i === 0 ? 2400 : 3200;
+        const g = envGain(ctx, t + dt, 0.25, 0.002, 0.1);
+        o.connect(g).connect(out);
+        o.start(t + dt); o.stop(t + dt + 0.12);
+      });
+      break;
+    }
+    case 'boing': {
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(300, t);
+      o.frequency.exponentialRampToValueAtTime(900, t + 0.1);
+      o.frequency.exponentialRampToValueAtTime(160, t + 0.45);
+      const vib = ctx.createOscillator();
+      vib.frequency.value = 18;
+      const vibGain = ctx.createGain();
+      vibGain.gain.value = 40;
+      vib.connect(vibGain).connect(o.frequency);
+      const g = envGain(ctx, t, 0.6, 0.01, 0.48);
+      o.connect(g).connect(out);
+      o.start(t); o.stop(t + 0.55);
+      vib.start(t); vib.stop(t + 0.55);
       break;
     }
     case 'airhorn': {

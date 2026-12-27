@@ -24,6 +24,8 @@ export interface LookPreset {
     | 'greenScreen'
     | 'music'
     | 'musicGain'
+    | 'musicDucking'
+    | 'musicDuckLevel'
     | 'burnCaptions'
   >;
 }
@@ -67,6 +69,8 @@ export function saveLookPreset(
       greenScreen: exportSettings.greenScreen,
       music: exportSettings.music,
       musicGain: exportSettings.musicGain,
+      musicDucking: exportSettings.musicDucking,
+      musicDuckLevel: exportSettings.musicDuckLevel,
       burnCaptions: exportSettings.burnCaptions,
     },
   };

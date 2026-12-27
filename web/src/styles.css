@@ -260,8 +260,20 @@ input, select, textarea { font-family: var(--font-ui); color: inherit; }
 .surprise-notes li::before { content: '▸'; color: var(--gold); }
 
 /* ── Captions view ───────────────────────────────────────────────────────── */
-.captions-layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 12px; width: 100%; min-height: 0; padding: 12px; }
-.caption-preview-pane { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.captions-layout {
+  display: grid; grid-template-columns: minmax(0, 1fr) 300px 360px;
+  grid-template-areas: 'preview styles transcript';
+  gap: 12px; width: 100%; min-height: 0; padding: 12px;
+}
+.caption-preview-pane { grid-area: preview; display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; }
+.caption-styles-pane { grid-area: styles; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+/* Narrower screens keep all three panes: styles move under the preview. */
+@media (max-width: 1180px) {
+  .captions-layout { grid-template-columns: minmax(0, 1fr) 340px; grid-template-areas: 'preview transcript' 'styles transcript'; }
+  .caption-styles-pane { max-height: 340px; }
+}
+.caption-styles-card { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.caption-styles-card .style-grid { max-height: none; flex: 1; min-height: 0; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); }
 .preview-stage {
   position: relative; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--border);
   background: linear-gradient(160deg, #1a1c26 0%, #101018 100%);
@@ -295,7 +307,7 @@ input, select, textarea { font-family: var(--font-ui); color: inherit; }
 }
 .category-tab[data-active='true'] { color: #141414; background: var(--gold); border-color: var(--gold); }
 
-.transcript-panel { display: flex; flex-direction: column; gap: 8px; min-height: 0; padding: 12px; }
+.transcript-panel { grid-area: transcript; display: flex; flex-direction: column; gap: 8px; min-height: 0; padding: 12px; }
 .transcript-scroll { overflow-y: auto; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
 .segment-row { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--panel-2); }
 .segment-row[data-active='true'] { border-color: var(--gold-border); }
@@ -480,3 +492,34 @@ input, select, textarea { font-family: var(--font-ui); color: inherit; }
 .look-apply:hover { border-color: var(--gold, #f5c518); transform: translateY(-1px); }
 .look-dot { width: 22px; height: 16px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.18); flex-shrink: 0; }
 .look-name { font-size: 12px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── AI engines by stage (Models page) ─────────────────────────────── */
+.engine-board { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; margin: 0 0 16px; }
+.engine-card { padding: 13px 14px; display: flex; flex-direction: column; gap: 8px; }
+.engine-stage { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 11px; letter-spacing: 0.6px; text-transform: uppercase; color: var(--text-dim); }
+.engine-stage .stage-num { width: 20px; height: 20px; border-radius: 6px; background: var(--gold-soft); border: 1px solid var(--gold-border); color: var(--gold); display: grid; place-items: center; font-size: 10px; font-weight: 800; }
+.engine-row { display: flex; flex-direction: column; gap: 2px; padding-left: 2px; border-left: 2px solid var(--border); padding-left: 10px; }
+.engine-name { font-size: 11.5px; font-weight: 700; color: var(--text); }
+.engine-role { font-size: 10.5px; color: var(--text-dim); line-height: 1.45; }
+.engine-status { font-size: 10.5px; color: var(--gold); font-variant-numeric: tabular-nums; margin-top: auto; }
+.engine-status.ready { color: var(--green); }
+.engine-foot { display: flex; gap: 6px; align-items: center; justify-content: space-between; border-top: 1px solid var(--border); padding-top: 8px; margin-top: 2px; }
+
+/* Compact AI chip used inside Record / Edit / Export views */
+.ai-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 700; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--text-dim); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.ai-chip strong { color: var(--gold); font-weight: 800; }
+.ai-chip.green { border-color: rgba(61,220,132,0.45); color: #8ff0b8; }
+.ai-chip.green strong { color: var(--green); }
+
+/* Timeline lanes: empty-state hints and frame markers */
+.lane-empty { position: absolute; inset: 4px; display: flex; align-items: center; justify-content: center; border: 1px dashed var(--border-strong); border-radius: 7px; background: transparent; color: var(--text-faint); font-size: 10px; cursor: pointer; text-align: center; padding: 0 12px; transition: color .15s, border-color .15s; }
+.lane-empty:hover { color: var(--text-dim); border-color: var(--gold-border); }
+.frame-marker { position: absolute; top: 50%; transform: translate(-50%, -50%); width: 22px; height: 22px; border-radius: 6px; background: rgba(245,197,24,0.14); border: 1px solid rgba(245,197,24,0.5); color: var(--gold); display: grid; place-items: center; cursor: pointer; z-index: 3; }
+.frame-marker[data-auto='true'] { background: rgba(74,163,255,0.14); border-color: rgba(74,163,255,0.55); color: #7cc4ff; }
+
+/* ── Clip tools / markers (CapCut-style) ── */
+.clip-badges { position: absolute; top: 3px; right: 4px; display: flex; gap: 3px; color: #f5c518; opacity: 0.9; pointer-events: none; }
+.marker-flag { position: absolute; bottom: 1px; left: 0; transform: translateX(-50%); background: none; border: none; padding: 2px; cursor: pointer; color: #f5c518; z-index: 4; }
+.marker-flag:hover { filter: brightness(1.3); }
+.effect-btn.active, .effect-grid .effect-btn.active { outline: 1px solid var(--gold); outline-offset: -1px; background: rgba(245,197,24,0.12); color: var(--gold); }
+.clip-speed { position: absolute; bottom: 2px; right: 4px; font-size: 9px; font-weight: 700; color: #f5c518; background: rgba(0,0,0,0.55); border-radius: 4px; padding: 0 4px; pointer-events: none; font-variant-numeric: tabular-nums; }
